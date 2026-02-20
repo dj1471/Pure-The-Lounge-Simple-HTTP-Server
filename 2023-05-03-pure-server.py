@@ -87,5 +87,5 @@ class MyHandler(BaseHTTPRequestHandler):
         # echo the body in the response
         #self.wfile.write(body)
 
-httpd = HTTPServer(('127.0.0.1', 80), MyHandler) # or replace with your internal IP
+httpd = HTTPServer(('0.0.0.0', 80), MyHandler) # or replace with your internal IP
 httpd.serve_forever()
