@@ -1,12 +1,12 @@
 from http.server import HTTPServer, BaseHTTPRequestHandler
-import urllib
+from urllib import parse
 
 class MyHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         # This will be called, when the radio tries to retrieve the m3u from p.flowlive.com
         # after finishing the handshake and everything with radio.thelounge.com.
         # It will be answered, no matter which m3u it requests with hochschulradio-aachen m3u for me
-        parsed = urllib.urlparse(self.path)
+        parsed = parse.urlparse(self.path)
         query_string = parsed.query
         path = parsed.path
         print(f"query_string: {query_string}, path: {path}")
@@ -28,7 +28,7 @@ class MyHandler(BaseHTTPRequestHandler):
         # read that many bytes from the body of the request
         post_data = self.rfile.read(content_length)
         print(f"post_data: {post_data}")
-        post_data_str = urllib.parse.unquote(post_data) # decode url byte str to str
+        post_data_str = parse.unquote(post_data) # decode url byte str to str
         credential, register = None, None
         if 'X_Login' in post_data_str:
             try:
