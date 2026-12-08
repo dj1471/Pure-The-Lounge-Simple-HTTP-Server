@@ -48,6 +48,50 @@ The credential is base64: 128 chars → 96 bytes, 140 chars → 104 bytes; the s
 key is 64 chars → 48 bytes (Blowfish key-schedule size). The relevant Blowfish /
 `portal_encryption` logic now resides in readable META code in `conwy.dis`.
 
+## Lounge login: recovered pipeline (verified)
+
+The `CredentialObject` is produced by `portal_encryption.c` as:
+
+```
+CredentialObject = base64( Blowfish_ECB( key = NVS_AREA_PORTAL secret, plaintext ) )
+```
+
+- **Blowfish** (`ilibblowfish.c`): key schedule `0x101206b4` is textbook
+  `Blowfish_Init`; the P-array (`0x1017f648`, 18 words) and S-boxes
+  (`0x1017f690`, 4×256) are the **canonical Blowfish constants**. 64-bit block,
+  16 rounds. Verified: `lounge_crypto.py --selftest` reproduces the published
+  test vector `4ef997456198dd78` from the exact tables in this ELF.
+- **base64**: length calc `0x1011fec8`, encoder `0x1011ff04`, length helpers
+  `0x100baa30`/`0x100b596c`.
+- **Credential core**: `0x100ba740` = `Blowfish_Init(ctx, key)` →
+  `0x101206b4`, then encrypt; `0x100ba7d4` wraps it and base64-encodes the
+  result. The 128→96 / 140→104 byte sizes are the pre-encoding ciphertext
+  lengths (96 and 104 are multiples of 8: 12 and 13 Blowfish blocks).
+- **The key** is loaded from **`NVS_AREA_PORTAL`** (the radio's persistent
+  portal-credential area) via the state accessors `0x100b0ba0`
+  (`state+0x18a4`) / `0x100b0d28` (`state+0x1778`) in `xlogin` (`0x100b5a2c`).
+  It is **not** a constant in the image — there is no portal key in `.data`.
+
+Consequence: decrypting the captured `CredentialObject` with `ImaginationKLkey`
+or `1234567890abcdef` does **not** yield plaintext, because the operand key is
+the device's own provisioned secret. This is *why* the derivation looked
+unsolvable from traffic alone — the algorithm is fully known, but the key lives
+on the device in NVS and is established at manufacture / first registration.
+
+### Device key vs. server key (the two-phase handshake)
+- Phase 1 (128-char cred) → server replies with the 64-char key
+  (`k+suO3…TS`, 48 raw bytes = Blowfish context size).
+- Phase 2 (140-char cred) → empty OK + `sdata` session cookie.
+A working server only needs to echo these (as `pure_lounge_server.py` does); it
+does not need the device key. Recovering the *device* key would require reading
+the radio's NVS (flash), which is out of scope for the network-only approach.
+
+### Secondary crypto (not on the login path)
+- **XTEA** in `ImaginationKLkey` code: encrypt `0x1011c304`, decrypt
+  `0x1011c268`, driver `0x1011c0a8` (32 rounds, delta `0x9E3779B9`, big-endian
+  key words). Used by the firmware-upgrade/validation path, not the Lounge
+  credential. Implemented + round-trip tested in `lounge_crypto.py`.
+
 ## Does anyone else solve this?
 - The **Lounge protocol itself** (radio.thelounge.com) has no public write-up of
   the login cryptography; only the HTTP/XML framing (this repo + the pcap).

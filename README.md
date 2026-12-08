@@ -167,6 +167,26 @@ Known from the capture/strings: credential is base64 (128→96 B, 140→104 B),
 server key 64→48 B. The remaining work is now ordinary code reading of those
 routines in `conwy.dis`, not tooling.
 
+### Recovered Lounge credential pipeline
+`CredentialObject = base64(Blowfish_ECB(key, plaintext))`:
+- **Blowfish** — canonical tables in the ELF; key schedule is textbook
+  `Blowfish_Init`. `lounge_crypto.py --selftest` reproduces the published test
+  vector from the exact embedded tables.
+- **base64** — `0x1011fec8`/`0x1011ff04`.
+- **key** — loaded from **`NVS_AREA_PORTAL`** (the radio's own provisioned
+  secret) in `xlogin`, *not* a constant in the image. That is why captured
+  credentials cannot be decrypted with `ImaginationKLkey` / `1234567890abcdef`:
+  the operand key is per-device. See `FIRMWARE-RE-NOTES.md` for the full trace.
+
+This does **not** block the replacement server: it only needs to echo the two
+handshake replies, which `pure_lounge_server.py` already does. Recovering the
+*device* key would require reading the radio's NVS flash, outside the
+network-only approach.
+
+The "ImaginationKLkey" XTEA code (`0x1011c304`/`0x1011c268`) is on the
+firmware-upgrade path, not the login path; it is implemented and round-trip
+tested in `lounge_crypto.py`.
+
 The server already operates as a faithful *black-box* replacement regardless,
 so the radio keeps working and stays local while this analysis continues.
 
@@ -175,6 +195,8 @@ so the radio keeps working and stays local while this analysis continues.
 - `test_pure_lounge_server.py` — tests replaying the captured traffic.
 - `disas-conwy.sh` — reproducible META disassembly of `conwy.app.elf`.
 - `lounge_re_funcs.py` — find the login/crypto routines in `conwy.dis`.
+- `lounge_crypto.py` — verified Blowfish + XTEA primitives (`--selftest`).
+- `test_lounge_crypto.py` — tests for those primitives.
 - `conwy_scan.py` — string/VA lookup helpers; `test_conwy_scan.py` — its tests.
 - `FIRMWARE-RE-NOTES.md` — firmware identity, tooling and located routines.
 - `2023-05-03-pure-server.py` — original emulator (kept for history).
