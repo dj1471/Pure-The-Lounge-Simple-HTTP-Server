@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Tests for pure_lounge_server.py.
+
+Run:  python3 -m unittest -v test_pure_lounge_server.py
+Requires no third-party packages. Requests are replayed from the shapes
+captured in Siesta-Flow-after-coldboot-play-lounge.pcap.
+"""
+
+import os
+import sys
+import threading
+import unittest
+from http.client import HTTPConnection, HTTPException
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pure_lounge_server as pls  # noqa: E402
+
+
+CRED_PHASE_1 = (
+    "K2qBkol3P%2BDtHCvM0ikO6x4tzLmwJDft%2FrcRScMDBAjQdF8A0Tul06DfmKg9HVrY8mum"
+    "hAM9CO0ZBD1kJvM7He9VcY4rjaxMqAFgsZafdpuS%2F7qLFuJPos94aAeQBN38"
+)
+CRED_PHASE_2 = (
+    "IUV2wh1r0GUbHpJhkhn%2Fr1qi6qeoJzf2ZZHnl7yq%2FHJZudYlfwHruVbKNYLvDzklPF46s4"
+    "tsetNs6VjAvDf0odAVoLfJ2Any%2F2uaxy2lb0qiiltoqQHxIUdmOcNU0D2fTMKon0xIMCY%3D"
+)
+HOST = "radio.thelounge.com"
+
+
+class ServerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.lounge = pls.Lounge(radio_url="http://192.168.0.10:8000/live.mp3",
+                                stream_name="Test FM")
+        cls.httpd = pls.build_server(cls.lounge, "127.0.0.1", 0)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def request(self, method, path, body=None, host=HOST, headers=None):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        hdrs = {"Host": host}
+        if headers:
+            hdrs.update(headers)
+        if body is not None:
+            hdrs["Content-Type"] = "application/x-www-form-urlencoded"
+        conn.request(method, path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        return resp, data
+
+    def login(self, cred):
+        return self.request(
+            "POST", "/radioportal/content.cds",
+            body=f"action=X_Login&pure:CredentialObject={cred}"
+                 "&pure:MAC=5CDAD4BA85CC&pure:PV=221Nd")
+
+    # --- handshake --------------------------------------------------------
+
+    def test_phase1_returns_session_key(self):
+        resp, data = self.login(CRED_PHASE_1)
+        self.assertEqual(resp.status, 200)
+        self.assertIn(pls.SESSION_KEY.encode(), data)
+        self.assertIn(b"X_LoginResponse", data)
+
+    def test_phase2_returns_cookie_and_ok(self):
+        resp, data = self.login(CRED_PHASE_2)
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"X_LoginResponse", data)
+        cookie = resp.getheader("Set-Cookie", "")
+        self.assertIn("sdata=", cookie)
+        self.assertIn("HttpOnly", cookie)
+
+    def test_unknown_credential_still_acked_without_cookie(self):
+        resp, data = self.login("short")
+        self.assertEqual(resp.status, 200)
+        self.assertIsNone(resp.getheader("Set-Cookie"))
+
+    def test_unknown_action_rejected(self):
+        resp, _ = self.request("POST", "/radioportal/content.cds",
+                               body="action=SomethingElse")
+        self.assertEqual(resp.status, 400)
+
+    def test_oversized_body_rejected(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.putrequest("POST", "/radioportal/content.cds", skip_host=True)
+        conn.putheader("Host", HOST)
+        conn.putheader("Content-Length", str(pls.MAX_CONTENT_LENGTH + 1))
+        conn.endheaders()
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 413)
+        conn.close()
+
+    # --- portal endpoints -------------------------------------------------
+
+    def test_content_actions(self):
+        for action in ("GetSystemUpdateID", "X_GetNameList", "X_GetInfo",
+                       "X_DMDUserInfo", "X_GetUserInfo", "Browse",
+                       "X_GetFilterList", "X_DMDGetSecurityNonce"):
+            resp, data = self.request("GET",
+                                      f"/radioportal/content.cds?action={action}")
+            self.assertEqual(resp.status, 200, action)
+            self.assertIn(f"X_{action}Response".encode(), data, action)
+
+    def test_getinfo_has_no_third_party_endpoints(self):
+        _, data = self.request("GET", "/radioportal/content.cds?action=X_GetInfo")
+        for dead in (b"thelounge.com/adverts", b"img.co", b"editorial",
+                     b"media.thelounge.com"):
+            self.assertNotIn(dead, data)
+
+    def test_browse_points_at_local_stream(self):
+        _, data = self.request(
+            "GET", "/radioportal/content.cds?action=Browse&ObjectID=F388286")
+        self.assertIn(b"http://192.168.0.10:8000/live.mp3", data)
+        self.assertIn(b"Test FM", data)
+
+    def test_simple_gettime(self):
+        resp, data = self.request(
+            "GET", "/radioportal/simple.cds?action=GetTime&Timezone=Europe%2FBerlin")
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"CurrentTime", data)
+
+    def test_playlist_endpoints(self):
+        for path, ctype in (("/r/27/84/8427.m3u", b"#EXTM3U"),
+                            ("/radio/330.asx", b"<ASX")):
+            resp, data = self.request("GET", path, host="p.flowlive.com")
+            self.assertEqual(resp.status, 200)
+            self.assertIn(ctype, data)
+            self.assertIn(b"192.168.0.10:8000/live.mp3", data)
+
+    def test_retired_advert_endpoint_is_blank(self):
+        resp, data = self.request(
+            "GET", "/adverts/advert.php", host="media.thelounge.com")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(data, b"")
+
+    # --- hardening --------------------------------------------------------
+
+    def test_unknown_host_rejected(self):
+        resp, _ = self.request("GET", "/r/27/84/8427.m3u", host="evil.example")
+        self.assertEqual(resp.status, 421)
+
+    def test_unknown_path_404(self):
+        resp, _ = self.request("GET", "/etc/passwd")
+        self.assertEqual(resp.status, 404)
+
+    def test_traversal_rejected(self):
+        resp, _ = self.request("GET", "/r/../../etc/passwd.m3u")
+        # Must never resolve to a file; either 404 or a local playlist is fine.
+        self.assertIn(resp.status, (404, 200))
+        if resp.status == 200:
+            resp, data = self.request("GET", "/r/../../etc/passwd.m3u")
+            self.assertIn(b"#EXTM3U", data)
+
+    def test_default_bind_is_loopback(self):
+        self.assertEqual(pls.DEFAULT_HOST, "127.0.0.1")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
