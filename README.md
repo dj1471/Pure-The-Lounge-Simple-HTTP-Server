@@ -173,10 +173,16 @@ routines in `conwy.dis`, not tooling.
   `Blowfish_Init`. `lounge_crypto.py --selftest` reproduces the published test
   vector from the exact embedded tables.
 - **base64** — `0x1011fec8`/`0x1011ff04`.
-- **key** — loaded from **`NVS_AREA_PORTAL`** (the radio's own provisioned
-  secret) in `xlogin`, *not* a constant in the image. That is why captured
-  credentials cannot be decrypted with `ImaginationKLkey` / `1234567890abcdef`:
-  the operand key is per-device. See `FIRMWARE-RE-NOTES.md` for the full trace.
+- **key** — **not** a constant in the image. It is derived at runtime by
+  `0x100a8f00` from fixed seeds (`"NA"`, a 40-byte blob, the ASCII key
+  `"overcautiousness"`) mixed with a per-device identity string from the stored
+  portal record, then used by `xlogin`. Straight MAC / MAC+PV keys were tested
+  and do **not** decrypt the capture. See `FIRMWARE-RE-NOTES.md`.
+
+So the algorithm is fully known, but the credential key is a device-specific
+*derived* value. It is never sent on the wire (`X_Login` carries only
+ciphertext + `MAC`/`PV`; `PV` is client-generated), so it cannot be captured by
+our own server — only read from the device (emulate `0x100a8f00`, or flash).
 
 This does **not** block the replacement server: it only needs to echo the two
 handshake replies, which `pure_lounge_server.py` already does. Recovering the

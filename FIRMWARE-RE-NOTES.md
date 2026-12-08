@@ -53,7 +53,7 @@ key is 64 chars → 48 bytes (Blowfish key-schedule size). The relevant Blowfish
 The `CredentialObject` is produced by `portal_encryption.c` as:
 
 ```
-CredentialObject = base64( Blowfish_ECB( key = NVS_AREA_PORTAL secret, plaintext ) )
+CredentialObject = base64( Blowfish_ECB( key, plaintext ) )
 ```
 
 - **Blowfish** (`ilibblowfish.c`): key schedule `0x101206b4` is textbook
@@ -61,22 +61,45 @@ CredentialObject = base64( Blowfish_ECB( key = NVS_AREA_PORTAL secret, plaintext
   (`0x1017f690`, 4×256) are the **canonical Blowfish constants**. 64-bit block,
   16 rounds. Verified: `lounge_crypto.py --selftest` reproduces the published
   test vector `4ef997456198dd78` from the exact tables in this ELF.
-- **base64**: length calc `0x1011fec8`, encoder `0x1011ff04`, length helpers
-  `0x100baa30`/`0x100b596c`.
-- **Credential core**: `0x100ba740` = `Blowfish_Init(ctx, key)` →
-  `0x101206b4`, then encrypt; `0x100ba7d4` wraps it and base64-encodes the
-  result. The 128→96 / 140→104 byte sizes are the pre-encoding ciphertext
-  lengths (96 and 104 are multiples of 8: 12 and 13 Blowfish blocks).
-- **The key** is loaded from **`NVS_AREA_PORTAL`** (the radio's persistent
-  portal-credential area) via the state accessors `0x100b0ba0`
-  (`state+0x18a4`) / `0x100b0d28` (`state+0x1778`) in `xlogin` (`0x100b5a2c`).
-  It is **not** a constant in the image — there is no portal key in `.data`.
+- **base64**: length calc `0x1011fec8`, encoder `0x1011ff04`.
+- **Credential core**: `0x100ba740` = `Blowfish_Init(ctx,key)` + encrypt;
+  `0x100ba7d4` wraps it and base64-encodes. 96/104-byte payloads = 12/13 blocks.
 
-Consequence: decrypting the captured `CredentialObject` with `ImaginationKLkey`
-or `1234567890abcdef` does **not** yield plaintext, because the operand key is
-the device's own provisioned secret. This is *why* the derivation looked
-unsolvable from traffic alone — the algorithm is fully known, but the key lives
-on the device in NVS and is established at manufacture / first registration.
+### Is the key per-device, common, or the MAC?
+- **Not a fixed constant in the image.** The embedded constants (`"NA"`,
+  the 40-byte blob at `0x10177267`, the ASCII key `"overcautiousness"` at
+  `0x10177290`) do **not** decrypt the captured credential
+  (`try_key_derivation.py` checks this, as do straight-MAC and MAC+PV keys).
+- **Deterministic, derived at runtime.** `0x100a8f00` (called at `0x100a926c`
+  from the portal setup) combines those fixed seeds with a per-device identity
+  string at `state+0x6c4` (populated from the stored portal record at
+  `0x100a78d4`) and writes results to `state+0x1718` (key) / `+0x173c` (len).
+  `xlogin` (`0x100b5ab0`) then uses that as the Blowfish key. The transform
+  uses XTEA (`0x1011c0a8`, decrypt-flag, over `"overcautiousness"`) and
+  Blowfish (`0x1012019c`, `"NA"`-seeded), both verified elsewhere in this file.
+- **Verdict:** the key is a *deterministic function of a per-device value*
+  (identity string ~ MAC/serial), so it is **per-device rather than a single
+  global constant**, and it is **not simply the MAC** (tested). Confirming the
+  exact input would need to execute `0x100a8f00` with the device's value
+  (emulation) or read the radio's storage.
+
+**Bottom line:** the *algorithm* is fully known; the credential key is a
+device-specific derived value, not a constant and not directly capturable.
+
+### Can we capture/derive the key from traffic to our own server?
+No. The Blowfish key is never transmitted:
+- `X_Login` sends only `CredentialObject` (ciphertext), `pure:MAC`, `pure:PV`.
+- `pure:PV` is a **client-generated** session value (it changes between the two
+  logins: `221Nd` → `231Nd`; the format string shows it is appended client-side),
+  not a server seed.
+- The server→radio reply is the 64-char `pure:Response` and an `sdata` cookie.
+  The device's credential key is set up by `0x100a8f00` from local data, not
+  from these replies.
+
+A server we control only ever sees ciphertext plus `MAC`/`PV`. Recovering the
+key needs the device's stored input (emulation of `0x100a8f00`, or reading the
+radio's flash), not the wire. This does **not** hinder operation: our server
+only echoes the two handshake replies, which it already does.
 
 ### Device key vs. server key (the two-phase handshake)
 - Phase 1 (128-char cred) → server replies with the 64-char key
