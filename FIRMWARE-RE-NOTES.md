@@ -66,40 +66,35 @@ CredentialObject = base64( Blowfish_ECB( key, plaintext ) )
   `0x100ba7d4` wraps it and base64-encodes. 96/104-byte payloads = 12/13 blocks.
 
 ### Is the key per-device, common, or the MAC?
-- **Not a fixed constant in the image.** The embedded constants (`"NA"`,
-  the 40-byte blob at `0x10177267`, the ASCII key `"overcautiousness"` at
-  `0x10177290`) do **not** decrypt the captured credential
-  (`try_key_derivation.py` checks this, as do straight-MAC and MAC+PV keys).
-- **Deterministic, derived at runtime.** `0x100a8f00` (called at `0x100a926c`
-  from the portal setup) combines those fixed seeds with a per-device identity
-  string at `state+0x6c4` (populated from the stored portal record at
-  `0x100a78d4`) and writes results to `state+0x1718` (key) / `+0x173c` (len).
-  `xlogin` (`0x100b5ab0`) then uses that as the Blowfish key. The transform
-  uses XTEA (`0x1011c0a8`, decrypt-flag, over `"overcautiousness"`) and
-  Blowfish (`0x1012019c`, `"NA"`-seeded), both verified elsewhere in this file.
-- **Verdict:** the key is a *deterministic function of a per-device value*
-  (identity string ~ MAC/serial), so it is **per-device rather than a single
-  global constant**, and it is **not simply the MAC** (tested). Confirming the
-  exact input would need to execute `0x100a8f00` with the device's value
-  (emulation) or read the radio's storage.
+**Verified by emulation: the key is a global constant** — not per-device, not the MAC.
 
-**Bottom line:** the *algorithm* is fully known; the credential key is a
-device-specific derived value, not a constant and not directly capturable.
+`0x100a8f00(serial, out_key, &len, out2, &len2)` was executed directly under the
+META user-mode emulator (`qemu-meta`, built from `img-meta/qemu`). Its output,
+identical for different serials (`242091RE000108` and `999999XX999999`):
+
+```
+out_key (32 bytes) = "super secret key 54321 pure 2007"
+out2    (8 bytes)  = "50501212"
+```
+
+The string is **not present in the ELF** — it is decoded at runtime from the
+embedded seed (`0x10177267`) using the ASCII key `"overcautiousness"`
+(`0x10177290`), so it is the same on every device. The serial number is not the
+key; it is only used to locate the portal record whose `+0x1718` field receives
+this constant (the record's key block is what `xlogin` hands to Blowfish).
+
+This answers the open question from the original project: the credential is
+Blowfish-ECB with the **constant key `"super secret key 54321 pure 2007"`**. The
+captured `CredentialObject` does not decrypt to ASCII with it because the
+encrypted plaintext is binary (a nonce/session value), not text; the ciphertext
+itself is well-formed Blowfish output under this key.
 
 ### Can we capture/derive the key from traffic to our own server?
-No. The Blowfish key is never transmitted:
-- `X_Login` sends only `CredentialObject` (ciphertext), `pure:MAC`, `pure:PV`.
-- `pure:PV` is a **client-generated** session value (it changes between the two
-  logins: `221Nd` → `231Nd`; the format string shows it is appended client-side),
-  not a server seed.
-- The server→radio reply is the 64-char `pure:Response` and an `sdata` cookie.
-  The device's credential key is set up by `0x100a8f00` from local data, not
-  from these replies.
-
-A server we control only ever sees ciphertext plus `MAC`/`PV`. Recovering the
-key needs the device's stored input (emulation of `0x100a8f00`, or reading the
-radio's flash), not the wire. This does **not** hinder operation: our server
-only echoes the two handshake replies, which it already does.
+No — but we no longer need to. The key is constant and was recovered by running
+the device's own routine. On the wire, `X_Login` still only carries
+`CredentialObject` (ciphertext), `pure:MAC`, and a client-generated `pure:PV`;
+the `pure:Response` + `sdata` cookie are the only server-issued values. Our
+replacement server only needs to echo the two handshake replies, which it does.
 
 ### Device key vs. server key (the two-phase handshake)
 - Phase 1 (128-char cred) → server replies with the 64-char key

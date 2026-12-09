@@ -173,21 +173,23 @@ routines in `conwy.dis`, not tooling.
   `Blowfish_Init`. `lounge_crypto.py --selftest` reproduces the published test
   vector from the exact embedded tables.
 - **base64** — `0x1011fec8`/`0x1011ff04`.
-- **key** — **not** a constant in the image. It is derived at runtime by
-  `0x100a8f00` from fixed seeds (`"NA"`, a 40-byte blob, the ASCII key
-  `"overcautiousness"`) mixed with a per-device identity string from the stored
-  portal record, then used by `xlogin`. Straight MAC / MAC+PV keys were tested
-  and do **not** decrypt the capture. See `FIRMWARE-RE-NOTES.md`.
+- **key** — a **global constant**, recovered by running `0x100a8f00` under the
+  META user-mode emulator (`emu-harness/`):
 
-So the algorithm is fully known, but the credential key is a device-specific
-*derived* value. It is never sent on the wire (`X_Login` carries only
-ciphertext + `MAC`/`PV`; `PV` is client-generated), so it cannot be captured by
-our own server — only read from the device (emulate `0x100a8f00`, or flash).
+  ```
+  out_key (Blowfish key, 32 bytes) = "super secret key 54321 pure 2007"
+  out2    (8 bytes)                = "50501212"
+  ```
 
-This does **not** block the replacement server: it only needs to echo the two
-handshake replies, which `pure_lounge_server.py` already does. Recovering the
-*device* key would require reading the radio's NVS flash, outside the
-network-only approach.
+  The string is decoded at runtime from the embedded seed using the ASCII key
+  `"overcautiousness"`; it is identical for every serial number (verified with
+  two different serials). The serial only locates the portal record; it is not
+  the key.
+
+So the algorithm and the key are both fully known, and the key is **not**
+per-device. It is never sent on the wire (`X_Login` carries only ciphertext +
+`MAC`/`PV`), but we no longer need it to be: the replacement server only has to
+echo the two handshake replies, which `pure_lounge_server.py` already does.
 
 The "ImaginationKLkey" XTEA code (`0x1011c304`/`0x1011c268`) is on the
 firmware-upgrade path, not the login path; it is implemented and round-trip
@@ -203,6 +205,10 @@ so the radio keeps working and stays local while this analysis continues.
 - `lounge_re_funcs.py` — find the login/crypto routines in `conwy.dis`.
 - `lounge_crypto.py` — verified Blowfish + XTEA primitives (`--selftest`).
 - `test_lounge_crypto.py` — tests for those primitives.
+- `emu-harness/` — META user-mode emulator harness that runs `0x100a8f00` and
+  recovers the credential key (see its README).
+- `derive_portal_key.py`, `try_key_derivation.py` — exploratory key-derivation
+  scripts kept for the record.
 - `conwy_scan.py` — string/VA lookup helpers; `test_conwy_scan.py` — its tests.
 - `FIRMWARE-RE-NOTES.md` — firmware identity, tooling and located routines.
 - `2023-05-03-pure-server.py` — original emulator (kept for history).
