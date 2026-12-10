@@ -5,6 +5,11 @@ This project replaces Pure's "The Lounge" portal for Pure Siesta Flow (and
 other Pure Wi-Fi radios like Evoke) with a self-hosted local service, after
 Pure shut the portal down on 9 May 2023.
 
+It builds on the original project by **Oposum01**
+([github.com/Oposum01/Pure-The-Lounge-Simple-HTTP-Server](https://github.com/Oposum01/Pure-The-Lounge-Simple-HTTP-Server)),
+who wrote the first replacement server and did the original reverse
+engineering — see [Credits](#credits).
+
 Two things live here:
 
 1. **`pure_lounge_server.py`** — a self-contained replacement for Pure's retired
@@ -283,5 +288,9 @@ so the radio keeps working and stays local while this analysis continues.
 - `conwy.app.elf` — the radio's Lounge application binary from v5.1 firmware.
 
 ## Credits
-"FW Hacking" — https://fwhacking.blogspot.com/search/label/siesta%20flow
-FCC internal photos — https://fccid.io/X280055/Internal-Photos/Internal-photos-1387479
+- **Oposum01 — https://github.com/Oposum01/Pure-The-Lounge-Simple-HTTP-Server** —
+  author of the original replacement server and of the original reverse
+  engineering (the pcap capture, the `conwy.app.elf` extraction, and the
+  `X_Login`/playlist protocol notes) that this project builds on.
+- "FW Hacking" — https://fwhacking.blogspot.com/search/label/siesta%20flow
+- FCC internal photos — https://fccid.io/X280055/Internal-Photos/Internal-photos-1387479
