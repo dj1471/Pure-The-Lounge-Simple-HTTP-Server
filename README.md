@@ -58,7 +58,7 @@ protocol and what each endpoint does.
 - Caps POST bodies (64 KiB → `413`), uses socket timeouts, sets
   `Cache-Control: no-store` / `nosniff`, and tolerates the radio dropping
   connections mid-reply without tracebacks.
-- Opens no outbound connections and does not log the radio's MAC.
+- Opens no outbound connections.
 
 It listens on all interfaces by default so the radio (a separate device) can
 reach it; use `--host` to pin one address.

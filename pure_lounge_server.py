@@ -598,8 +598,8 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         credential = _first(form, "pure:CredentialObject")
-        # The phase is identified by credential length; the MAC is not needed
-        # and is not logged. See the pcap/FIRMWARE-RE-NOTES for the handshake.
+        # The phase is identified by credential length alone; the other fields
+        # the radio sends (MAC, PV) are not used. See FIRMWARE-RE-NOTES.md.
         if len(credential) == CRED_LEN_PHASE_1:
             log.info("login phase 1 (128-char credential) -> sending session key")
         elif len(credential) == CRED_LEN_PHASE_2:

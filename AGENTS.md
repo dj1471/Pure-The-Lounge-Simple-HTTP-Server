@@ -103,7 +103,8 @@ python3 lounge_re_funcs.py
   by default (the radio is another device); `--host` pins an interface.
 - Logging: one human-readable INFO line per request; detailed request/response
   and decrypted-credential output only under `--debug`.
-- Never log the radio's MAC or store its identity.
+- The login is identified by credential length only; the MAC/PV fields are
+  ignored and not logged.
 
 ## Change checklist
 
