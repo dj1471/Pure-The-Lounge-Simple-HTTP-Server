@@ -64,67 +64,92 @@ import lounge_crypto as lc
 # Configuration
 # ---------------------------------------------------------------------------
 
-# Hostnames the radio asks our DNS (router) to resolve. Each one is answered
-# only by this service; nothing is ever forwarded upstream from here.
+# Hostnames the radio asks our DNS (router) to resolve. Requests whose Host
+# header is not in this set are refused outright (HTTP 421), so the service
+# can only ever be reached under a Pure name and never answers arbitrary
+# virtual hosts. The retired (ad/shop/media) hosts are included so that the
+# radio's requests to them are absorbed here instead of failing DNS.
 SERVICE_HOSTS = frozenset(
     {
-        "radio.thelounge.com",
-        "radio.flowworld.com",
-        "p.flowlive.com",
-        "media.thelounge.com",
-        "i.img.co",
-        "r.pure.com",
-        "new.thelounge.com",
-        "connect.pure.com",
-        "www.thelounge.com",
-        "www.pure.com",
+        "radio.thelounge.com",  # the portal: login + all polling actions
+        "radio.flowworld.com",  # CNAME target the portal host resolves to
+        "p.flowlive.com",  # playlist (m3u) delivery
+        "media.thelounge.com",  # advert media / album art (retired)
+        "i.img.co",  # album-art image host (retired)
+        "r.pure.com",  # product search (retired)
+        "new.thelounge.com",  # editorial / help (retired)
+        "connect.pure.com",  # account web pages (retired)
+        "www.thelounge.com",  # account web pages (retired)
+        "www.pure.com",  # upgrade info pages (retired)
     }
 )
 
-MAX_CONTENT_LENGTH = 64 * 1024  # POST bodies are tiny form posts
+# Largest POST body we will read. The radio only ever sends short
+# application/x-www-form-urlencoded login forms, so anything bigger is either
+# a bug or an attempt to exhaust memory; reject it with 413.
+MAX_CONTENT_LENGTH = 64 * 1024
 DEFAULT_RADIO_URL = "http://127.0.0.1:8000/live.mp3"
-DEFAULT_HOST = "127.0.0.1"
+DEFAULT_HOST = "127.0.0.1"  # loopback by default: opt in to serving the LAN
 DEFAULT_PORT = 80
 
-# Credential lengths observed in the pcap:
-#   phase 1 -> 128 chars  -> server replies with the 64-char session key
-#   phase 2 -> 140 chars  -> server replies with an empty X_LoginResponse OK
+# The two-step X_Login handshake is distinguished purely by the length of the
+# base64 CredentialObject the radio sends:
+#   phase 1 -> 128 chars -> reply with the 64-char session key (SESSION_KEY)
+#   phase 2 -> 140 chars -> reply with an empty X_LoginResponse + Set-Cookie
+# (lengths measured from the original portal capture, see the pcap).
 CRED_LEN_PHASE_1 = 128
 CRED_LEN_PHASE_2 = 140
 
-# Recovered by emulating conwy.app.elf 0x100a8f00 (see emu-harness/ and
-# FIRMWARE-RE-NOTES.md): the radio encrypts the CredentialObject with
-# Blowfish-CBC under this constant key (device-independent).
+# The credential is Blowfish-CBC under this constant key, recovered by running
+# the firmware's own key-derivation routine (0x100a8f00) in an emulator — it is
+# the same on every device. Kept here so we can *decode* what the radio sends
+# (for diagnostics); the server does not need it to accept the login. See
+# emu-harness/ and FIRMWARE-RE-NOTES.md.
 LOUNGE_KEY = b"super secret key 54321 pure 2007"
 
 
 def decode_credential(credential: str) -> bytes | None:
-    """base64-decode and Blowfish-CBC-decrypt a CredentialObject.
+    """Decode a `pure:CredentialObject` back to its plaintext (for logs).
 
-    Returns the raw plaintext, or None if it is not valid base64/block-sized.
-    The plaintext is device/session data (nonce + token), so it is usually
-    binary; this is for diagnostics/validation, not text parsing.
+    The value is base64 of Blowfish-CBC ciphertext under :data:`LOUNGE_KEY`
+    (zero IV). The plaintext is device/session data (a nonce plus a token),
+    so it is normally binary — this is only used to show it under ``--debug``.
+
+    Args:
+        credential: the raw ``pure:CredentialObject`` string from the radio.
+
+    Returns:
+        The decrypted bytes, or ``None`` if the input is empty, not valid
+        base64, or not a whole number of 8-byte Blowfish blocks.
     """
     if not credential:
         return None
+    # Radio omits '=' padding on some phases; restore it before decoding, and
+    # validate=True so junk is rejected rather than silently mis-decoded.
     try:
         raw = base64.b64decode(credential + "=" * (-len(credential) % 4), validate=True)
     except binascii.Error:
         return None
-    if not raw or len(raw) % 8:
+    if not raw or len(raw) % 8:  # Blowfish block size is 64 bits
         return None
     return lc.Blowfish(LOUNGE_KEY).decrypt_cbc(raw)
 
 
-# Static key returned by the original portal (see pcap). The client's derived
-# proof is not yet modelled; every login is nevertheless accepted locally.
+# Static key returned by the original portal in the phase-1 reply (from the
+# pcap). The server does not verify the radio's credential proof — every login
+# is accepted locally — so this is simply echoed back exactly as the portal did.
 SESSION_KEY = "k+suO3y/h9YhWx9rYsfCNDKh3KXFceUkiSsuGzcf6nW9cfqWVCpPioqGqDOmntTS"
 
 log = logging.getLogger("pure-lounge")
 
 # ---------------------------------------------------------------------------
-# SOAP / XML templates
+# SOAP / XML response helpers
 # ---------------------------------------------------------------------------
+#
+# The radio expects every content.cds action reply wrapped in a SOAP envelope
+# whose Body holds exactly one <u:...Response> element. The whitespace-free
+# layout below matches the original portal's output byte-for-byte (the radio's
+# parser is picky about the root element name, hence _response_element()).
 
 SOAP_ENV = (
     '<?xml version="1.0" encoding="utf-8"?>'
@@ -139,7 +164,7 @@ SOAP_ENV = (
 # the X_ prefix in the firmware's own response tables and in the captured
 # portal replies (pcap): GetSystemUpdateID/Browse/Search/GetSearchCapabilities/
 # GetSortCapabilities. Sending the wrong root name makes the radio treat the
-# reply as invalid and retry.
+# reply as invalid and retry, so this distinction matters.
 _NO_X_PREFIX = frozenset(
     {
         "GetSystemUpdateID",
@@ -152,9 +177,11 @@ _NO_X_PREFIX = frozenset(
 
 
 def _response_element(action: str) -> str:
-    # Actions arrive either as "X_GetInfo" (already prefixed) or "Login"; the
-    # correct response root is action-name + "Response", with an "X_" prefix
-    # except for the handful of unprefixed UPnP-style ones.
+    """Return the exact <u:...Response> root name for an action.
+
+    Callers pass the action either as it appears on the wire (``"X_GetInfo"``,
+    ``"Browse"``) or without the prefix (``"Login"``); both forms are accepted.
+    """
     base = action.removeprefix("X_")
     if base in _NO_X_PREFIX:
         return f"{base}Response"
@@ -162,7 +189,16 @@ def _response_element(action: str) -> str:
 
 
 def soap(action: str, inner: str = "") -> bytes:
-    """Wrap `inner` in the radio's expected <u:...Response> envelope."""
+    """Wrap ``inner`` XML in the SOAP envelope the radio expects.
+
+    Args:
+        action: the action name (with or without the ``X_`` prefix), used to
+            pick the correct ``<u:...Response>`` root element.
+        inner: already-escaped XML for the element's body (may be empty).
+
+    Returns:
+        The full envelope encoded as UTF-8 bytes.
+    """
     tag = _response_element(action)
     resp = (
         f"<u:{tag} "
@@ -174,17 +210,25 @@ def soap(action: str, inner: str = "") -> bytes:
 
 
 def _esc(text: str) -> str:
-    """XML-escape a value (stdlib; escapes &, <, >)."""
+    """XML-escape a value (escapes ``&``, ``<``, ``>``) via the stdlib."""
     return xml_escape(text)
 
 
 def _lounge_time(tz_name: str | None = None) -> str:
-    """Timestamp in the portal's format 'DD/MM/YYYY HH:MM:SS+HH:MM'.
+    """Current time formatted as the portal's ``DD/MM/YYYY HH:MM:SS±HH:MM``.
 
-    The radio's GetTime parser uses strptime("%d/%m/%Y%n%H:%M:%S") — it does
-    not read the offset — and applies its own TZ separately, so what matters is
-    the *local* wall-clock in the requested zone. If the radio supplied a
-    Timezone=... query parameter, honour it via zoneinfo; else use server-local.
+    The radio parses the GetTime reply with ``strptime("%d/%m/%Y%n%H:%M:%S")``
+    — it does *not* read the offset — and applies its own timezone separately.
+    So what actually matters is the *local wall-clock* in the zone the radio
+    asked for; the ``±HH:MM`` suffix is cosmetic. If the radio supplied a
+    ``Timezone=Area/City`` parameter we render in that zone (via zoneinfo),
+    otherwise we fall back to the server's own local time.
+
+    Args:
+        tz_name: an IANA timezone name such as ``"Europe/Berlin"``, or None.
+
+    Returns:
+        The formatted timestamp string.
     """
     tz = None
     if tz_name:
@@ -193,13 +237,14 @@ def _lounge_time(tz_name: str | None = None) -> str:
         except (KeyError, ValueError):  # unknown/invalid zone -> server-local
             tz = None
     now = datetime.now(tz) if tz else datetime.now().astimezone()
+    # strftime("%z") gives "+0200"; the portal used "+02:00", so insert a colon.
     off = now.strftime("%z") or "+0000"
     colon = f"{off[:3]}:{off[3:]}" if len(off) >= 5 else off
     return now.strftime("%d/%m/%Y %H:%M:%S") + colon
 
 
-# Plain-language description of an action/path, so a non-expert reading the
-# log understands what the radio is doing.
+# Plain-language description of each action, keyed by the wire action name, so
+# a non-expert reading the log understands what the radio is doing.
 _ACTION_HELP = {
     "GetSystemUpdateID": "check whether the portal data changed",
     "X_GetNameList": "fetch region/language lists",
@@ -223,13 +268,22 @@ _ACTION_HELP = {
 
 
 def _first(qs: dict[str, list[str]], key: str, default: str = "") -> str:
-    """First value for a query parameter, or `default` when absent/empty."""
+    """Return the first value of a parsed query parameter, or ``default``.
+
+    ``parse_qs`` maps each key to a list of values (a parameter may repeat);
+    the portal only ever sends one, so this is a convenience for ``qs[key][0]``
+    that also tolerates a missing key.
+    """
     vals = qs.get(key)
     return vals[0] if vals else default
 
 
 def describe_request(method: str, path: str, qs: dict[str, list[str]]) -> str:
-    """Human-readable summary of what the radio asked for."""
+    """Turn a request into a short human-readable phrase for the log.
+
+    Examples: ``"GetSystemUpdateID (check whether the portal data changed)"``,
+    ``"clock sync (GetTime)"``, ``"X_Login handshake"``, ``"request playlist (m3u)"``.
+    """
     action = _first(qs, "action")
     if path == "/radioportal/simple.cds" and action == "GetTime":
         return "clock sync (GetTime)"
@@ -252,17 +306,35 @@ def describe_request(method: str, path: str, qs: dict[str, list[str]]) -> str:
 
 @dataclass
 class Lounge:
+    """Configuration and shared state for the whole service.
+
+    One instance is created in :func:`main` and attached to the handler via
+    :class:`PureHandler`. It holds what the radio should be told to play plus
+    the small pool of session tokens handed out during login.
+    """
+
+    # The single stream the radio is pointed at, served as an m3u and as the
+    # Browse result. Any mp3/aac stream the radio can decode will work.
     radio_url: str = DEFAULT_RADIO_URL
+    # The station title shown in the radio's menu.
     stream_name: str = "Local Internet Radio"
     station_id: str = "local-1"
-    # Some menus are addressed as ObjectID=<container>|<station>; keep a couple
-    # of stable ids so the radio's Browse calls resolve to the local stream.
+    # The original portal addressed stations as ObjectID=<container>|<station>;
+    # the radio's Browse calls include such ids. Keeping a stable container id
+    # means all Browse requests resolve to our single local stream.
     object_id: str = "F388286"
     prefer_local_only: bool = True
+    # Login sessions: random token (the `sdata` cookie) -> creation time.
+    # Guarded by _lock because each request runs on its own thread.
     _sessions: dict[str, float] = field(default_factory=dict)  # token -> created
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def playlist(self) -> bytes:
+        """Build the m3u playlist pointing at :attr:`radio_url`.
+
+        The ``#EXT-IMG-INF`` line is what the original p.flowlive.com returned
+        and tells the radio the format (SHOUTCAST MP3 @ 128 kbps).
+        """
         body = (
             "#EXTM3U\n"
             "#EXT-IMG-INF:IS-PLAYLIST=TRUE,StreamFormat=SHOUTCAST/SHOUTCAST,"
@@ -272,6 +344,7 @@ class Lounge:
         return body.encode("utf-8")
 
     def asx(self) -> bytes:
+        """Build the equivalent ASX playlist (used by media.thelounge.com URLs)."""
         body = (
             '<ASX version="3.0">\n'
             "<ENTRY>\n"
@@ -289,22 +362,40 @@ class Lounge:
 
 
 class PureHandler(BaseHTTPRequestHandler):
+    """HTTP request handler implementing the parts of the Lounge API we keep.
+
+    Only requests whose ``Host`` is a known Pure hostname are served (see
+    :data:`SERVICE_HOSTS`). Routing decides between:
+
+    * ``POST /radioportal/content.cds``  — the X_Login handshake,
+    * ``GET  /radioportal/content.cds?action=…`` — the post-login polling API,
+    * ``GET  /radioportal/simple.cds?action=GetTime`` — clock sync (plain text),
+    * ``*.m3u`` / ``*.asx`` — the local playlist,
+    * everything on a retired (ad/shop/media) host — answered blank.
+
+    The class is subclassed per-server by :func:`build_server`, which injects
+    the shared :class:`Lounge` instance as the ``lounge`` class attribute.
+    """
+
     protocol_version = "HTTP/1.1"
     server_version = "pure-lounge-local/1"
     sys_version = ""
     # Injected as a subclass attribute by build_server() before use.
     lounge: ClassVar[Lounge]
 
-    # -- safety limits -----------------------------------------------------
+    # -- connection handling ----------------------------------------------
 
     def setup(self) -> None:
+        """Prepare a connection, bounding how long a stuck client can block us."""
         super().setup()
-        # Bound the time a slow/stuck client can hold a thread.
+        # Without a timeout a half-open socket could hold a worker thread
+        # (and its file descriptors) forever.
         self.connection.settimeout(30)
+        # Set by _send(); read by _serve() to log the status code.
         self._status_code = 0
 
     def handle_one_request(self) -> None:
-        """Tolerate the radio resetting the connection mid-exchange.
+        """Handle one request, tolerating the radio resetting the connection.
 
         The Siesta Flow closes sockets abruptly (e.g. when it abandons a
         retried login); those must not raise tracebacks in our logs.
@@ -315,13 +406,19 @@ class PureHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def _read_body(self) -> bytes | None:
+        """Read the POST body, enforcing the size limit.
+
+        Returns:
+            The body bytes (possibly empty), or ``None`` if the request was
+            rejected (a 400/413 has already been sent).
+        """
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             self._status(400)
             return None
         if length < 0 or length > MAX_CONTENT_LENGTH:
-            self._status(413)
+            self._status(413)  # Payload Too Large
             return None
         return self.rfile.read(length) if length else b""
 
@@ -334,12 +431,24 @@ class PureHandler(BaseHTTPRequestHandler):
         ctype: str = "text/plain; charset=utf-8",
         extra: dict[str, str] | None = None,
     ) -> None:
+        """Write a complete HTTP response.
+
+        Adds Content-Length, ``Cache-Control: no-store`` (the radio is the only
+        consumer; caching must never surprise it) and ``nosniff``. Records the
+        status for the request log and logs the body under ``--debug``. A
+        client that has already hung up is tolerated silently.
+
+        Args:
+            status: HTTP status code.
+            body: response body bytes.
+            ctype: Content-Type header value.
+            extra: any additional headers to add.
+        """
         try:
             self.send_response(status)
             self._status_code = status
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            # The radio is the only allowed consumer; keep caching minimal/private.
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             for key, value in (extra or {}).items():
@@ -359,29 +468,40 @@ class PureHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def _status(self, status: int) -> None:
+        """Send a status-only response (no body)."""
         self._send(status, b"")
 
     def _xml(self, body: bytes, extra: dict[str, str] | None = None) -> None:
+        """Send a 200 response carrying a SOAP/XML body."""
         self._send(200, body, "text/xml; charset=UTF-8", extra)
 
     # -- routing -----------------------------------------------------------
 
     def _host(self) -> str:
+        """Return the request's Host header, lower-cased and without the port."""
         host = (self.headers.get("Host") or "").strip().lower()
         return host.split(":", 1)[0]
 
     # http.server dispatch methods (names fixed by the framework).
     def do_GET(self) -> None:
+        """Handle an HTTP GET (used for almost every portal action)."""
         self._serve("GET")
 
     def do_HEAD(self) -> None:
+        """Handle an HTTP HEAD (answered like GET but without a body)."""
         self._serve("HEAD")
 
     def do_POST(self) -> None:
+        """Handle an HTTP POST (used only for the X_Login handshake)."""
         self._serve("POST")
 
     def _serve(self, method: str) -> None:
-        """Dispatch and emit one human-readable log line for the request."""
+        """Dispatch a request and emit its single human-readable log line.
+
+        Under ``--debug`` the raw request line and selected headers are logged
+        first; afterwards one INFO line summarises ``<ip> <method> <path> ->
+        <status> [<what>]`` so the operator can follow what the radio is doing.
+        """
         parsed = urlparse(self.path)
         qs = parse_qs(parsed.query, keep_blank_values=True)
         what = describe_request(method, parsed.path, qs)
@@ -393,6 +513,8 @@ class PureHandler(BaseHTTPRequestHandler):
         try:
             self._dispatch(method)
         finally:
+            # Always log a line, even if a handler raised: that is the most
+            # useful signal when something is wrong.
             status = self._status_code or 0
             log.info(
                 "%s %-4s %s -> %d  [%s]",
@@ -404,11 +526,17 @@ class PureHandler(BaseHTTPRequestHandler):
             )
 
     def _dispatch(self, method: str) -> None:
+        """Route a request to the correct handler by host and path.
+
+        Requests for unknown hosts are refused (421). Everything else is sent
+        to the login / content / simple / playlist handlers, or answered blank
+        when it targets a retired host.
+        """
         host = self._host()
         if host not in SERVICE_HOSTS:
             # Unknown Host: don't serve anything, don't leak who we are.
             log.warning(
-                "ignored request for unrecognised Host %r " "(not a Pure hostname)",
+                "ignored request for unrecognised Host %r (not a Pure hostname)",
                 host,
             )
             self._status(421)  # Misdirected Request
@@ -418,19 +546,22 @@ class PureHandler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = parse_qs(parsed.query, keep_blank_values=True)
 
+        # The X_Login handshake is the only POST the radio sends.
         if method == "POST" and path == "/radioportal/content.cds":
             self._handle_login()
             return
 
+        # The post-login polling API lives under content.cds.
         if method in ("GET", "HEAD") and path == "/radioportal/content.cds":
             self._handle_content(qs)
             return
 
+        # Minimal API: only GetTime is used (clock sync), as plain text.
         if method in ("GET", "HEAD") and path == "/radioportal/simple.cds":
             self._handle_simple(qs)
             return
 
-        # Pure playlist/media endpoints: local stream only.
+        # Pure playlist endpoints on p.flowlive.com: serve our local stream.
         if method in ("GET", "HEAD") and path.endswith(".m3u"):
             self._send(200, self.lounge.playlist(), "audio/x-mpegurl")
             return
@@ -438,7 +569,8 @@ class PureHandler(BaseHTTPRequestHandler):
             self._send(200, self.lounge.asx(), "video/x-ms-asf")
             return
 
-        # Media / advert / editorial HTML never fetched from Pure again.
+        # Retired advert/editorial/account/media URLs: answer blank rather than
+        # 404, so the radio's UI never has to wait on a dead endpoint.
         if method in ("GET", "HEAD") and _is_retired(path, host):
             self._send(200, b"", "text/plain; charset=utf-8")
             return
@@ -449,6 +581,20 @@ class PureHandler(BaseHTTPRequestHandler):
     # -- X_Login handshake -------------------------------------------------
 
     def _handle_login(self) -> None:
+        """Handle the two-step X_Login handshake.
+
+        The radio POSTs ``action=X_Login&pure:CredentialObject=…&pure:MAC=…
+        &pure:PV=…``. We do not verify the credential; the phase is inferred
+        from its length and answered to match the original portal:
+
+        * phase 1 (128-char credential): reply with :data:`SESSION_KEY`;
+        * phase 2 (140-char credential): reply with an empty ``X_LoginResponse``
+          and a ``Set-Cookie: sdata=…`` header — the firmware only treats the
+          login as success when that cookie is present, otherwise it retries.
+
+        Non-login POSTs (e.g. a one-off X_RegisterDevice) are acknowledged with
+        a well-formed envelope so the radio never enters a retry loop.
+        """
         body = self._read_body()
         if body is None:
             return
@@ -504,14 +650,26 @@ class PureHandler(BaseHTTPRequestHandler):
     # -- content.cds -------------------------------------------------------
 
     def _handle_content(self, qs: dict[str, list[str]]) -> None:
+        """Serve the post-login polling API (``/radioportal/content.cds``).
+
+        Every request carries ``?action=…``; the reply is a SOAP envelope with
+        the matching ``<u:…Response>`` root. The maintainable subset is
+        implemented precisely; retired ad/shop/registration actions are
+        acknowledged with an empty envelope so the radio is never left waiting.
+        """
         action = _first(qs, "action")
 
         if action == "GetSystemUpdateID":
+            # A monotonically changing id; the radio only uses it to notice that
+            # the portal data changed. A constant is fine. The inner element is
+            # <Id> (not <pure:Id>), matching the original portal.
             self._xml(soap(action, "<Id>1</Id>"))
             return
 
         if action == "X_GetNameList":
-            # Region/language lists the radio used for its menus.
+            # Region/language lists the radio uses to build its menus. We offer
+            # a single region; the entities are intentionally double-escaped
+            # because the radio un-escapes once when parsing the NameList.
             self._xml(
                 soap(
                     action,
@@ -522,7 +680,11 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         if action == "X_GetInfo":
-            # Time plus a ConfigData block with every obsolete endpoint removed.
+            # Server time + ConfigData. The ConfigData carries only the status
+            # poll interval; every original third-party endpoint (adverts,
+            # editorial, album art, …) has been removed. The empty
+            # <pure:SoftwareUpgrades/> tells the radio there is no firmware
+            # update. Time is rendered in the zone the radio asked for.
             tz = _first(qs, "pure:Timezone") or _first(qs, "Timezone") or None
             now = _lounge_time(tz)
             config = (
@@ -542,11 +704,13 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         if action == "X_DMDUserInfo":
-            # Don't decrypt the radio's request; answer "no purchases/credit".
+            # Music-store user info. We never decrypt the request and answer
+            # with an empty Response ("no purchases/credit"), disabling the shop.
             self._xml(soap(action, "<pure:Response></pure:Response>"))
             return
 
         if action == "X_GetUserInfo":
+            # Account info; report one registered radio, nothing else.
             self._xml(
                 soap(
                     action,
@@ -557,10 +721,12 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         if action in ("Browse", "X_BrowseByLetter", "Search"):
+            # All browse/search paths return the single local station.
             self._xml(soap(action, self._browse_results(action)))
             return
 
         if action == "X_GetFilterList":
+            # The fields the radio may ask for in browse results.
             self._xml(
                 soap(
                     action,
@@ -580,6 +746,7 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         if action in ("X_Status", "X_GetAppletPrefs"):
+            # Status reports and applet preferences: harmless empty acks.
             self._xml(soap(action))
             return
 
@@ -600,15 +767,25 @@ class PureHandler(BaseHTTPRequestHandler):
             "X_DMDPurchaseTrack",
             "X_DMDGetSecurityNonce",
         ):
-            # Features we intentionally ignore locally: acknowledgements only.
+            # Retired features (favourites sync, registration, music-store
+            # purchases, applet management): acknowledge, store nothing locally.
             log.debug("ignoring retired action %s (acknowledged)", action)
             self._xml(soap(action))
             return
 
+        # Unknown action: still return a well-formed (empty) response so the
+        # radio does not treat the portal as broken.
         log.debug("unknown content action %r -> empty response", action)
         self._xml(soap(action or "Unknown"))
 
     def _browse_results(self, action: str) -> str:
+        """Build the Browse/Search result body: one local station.
+
+        The radio expects a UPnP DIDL-Lite document inside ``<Result>``. We
+        expose exactly one item whose ``<res>`` points at :attr:`Lounge.radio_url`
+        (playing an m3u/asx there is equally fine). ``<NumberReturned>`` /
+        ``<TotalMatches>`` are fixed because the catalogue never changes.
+        """
         lounge = self.lounge
         # A single local station object, matching the radio's Browse response.
         didl = (
@@ -629,33 +806,48 @@ class PureHandler(BaseHTTPRequestHandler):
     # -- simple.cds --------------------------------------------------------
 
     def _handle_simple(self, qs: dict[str, list[str]]) -> None:
+        """Serve ``/radioportal/simple.cds`` — only GetTime is used.
+
+        The real portal answered GetTime with plain text (``time=…`` as
+        ``text/html``), *not* XML; the radio parses that for clock sync, so we
+        must reproduce the exact shape rather than a SOAP envelope.
+        """
         action = _first(qs, "action")
         if action == "GetTime":
-            # Real portal returns plain text `time=DD/MM/YYYY HH:MM:SS±HH:MM`
-            # as text/html (not XML) — the radio parses this for clock sync.
             tz = _first(qs, "Timezone") or None
             body = f"time={_lounge_time(tz)}".encode()
             self._send(200, body, "text/html; charset=utf-8")
             return
+        # Anything else on this endpoint: harmless empty ack.
         self._xml(soap(action or "Unknown"))
 
     # -- logging -----------------------------------------------------------
 
     def log_message(self, fmt: str, *args) -> None:
+        """Route BaseHTTPRequestHandler's own messages to --debug only.
+
+        The default access log is noisy; our own structured line in _serve()
+        is what users see at INFO level.
+        """
         log.debug("%s - %s", self.address_string(), fmt % args)
 
 
 def _is_retired(path: str, host: str) -> bool:
-    """Endpoints that only existed to advertise, shop, or phone home."""
+    """Return True for endpoints that only existed to advertise/shop/phone home.
+
+    These are answered with an empty 200 so the radio never waits on (or,
+    worse, reaches out to) a dead third-party endpoint. Matching is by host or
+    by a path prefix, deliberately broad so nothing is missed.
+    """
     retired_prefixes = (
-        "/adverts/",
-        "/defaultobject/",
-        "/contentsearch/",
-        "/editorial",
-        "/l/api/",
-        "/uk/api/",
-        "/mobile/help",
-        "/me",
+        "/adverts/",  # in-app advertisements
+        "/defaultobject/",  # default album art
+        "/contentsearch/",  # PURE product search
+        "/editorial",  # editorial content feed
+        "/l/api/",  # short-link / analytics API
+        "/uk/api/",  # editorial API
+        "/mobile/help",  # help pages
+        "/me",  # account web pages
     )
     retired_hosts = {
         "media.thelounge.com",
@@ -670,11 +862,18 @@ def _is_retired(path: str, host: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Throttled, thread-per-connection server
+# Threaded HTTP server
 # ---------------------------------------------------------------------------
 
 
 class Server(ThreadingMixIn, HTTPServer):
+    """Thread-per-connection HTTP server with quiet client-disconnect handling.
+
+    Each request runs on its own daemon thread so a slow client can't block the
+    radio's burst of requests. Error handling is trimmed so ordinary resets
+    (which the Siesta Flow produces) don't dump tracebacks into the log.
+    """
+
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 16
@@ -684,6 +883,7 @@ class Server(ThreadingMixIn, HTTPServer):
         addr: tuple[str, int],
         handler: type[BaseHTTPRequestHandler],
     ) -> None:
+        """Bind to ``addr``; switch to IPv6 automatically for IPv6 addresses."""
         if ":" in addr[0]:
             self.address_family = socket.AF_INET6
         super().__init__(addr, handler)
@@ -702,6 +902,12 @@ class Server(ThreadingMixIn, HTTPServer):
 
 
 def build_server(lounge: Lounge, host: str, port: int) -> Server:
+    """Create the threaded server, binding the shared :class:`Lounge` to it.
+
+    The handler class is subclassed per-server so the shared state reaches the
+    request threads via a class attribute (httptools instantiate the handler
+    themselves, so there is no other injection point).
+    """
     handler = type("BoundPureHandler", (PureHandler,), {"lounge": lounge})
     return Server((host, port), handler)
 
@@ -712,6 +918,7 @@ def build_server(lounge: Lounge, host: str, port: int) -> Server:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse command-line arguments (see the project README for examples)."""
     parser = argparse.ArgumentParser(
         description="Local replacement for Pure's retired 'The Lounge' portal. "
         "Answers only the radio's own service requests and disables "
@@ -753,6 +960,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Configure logging, start the server and run until interrupted.
+
+    Returns:
+        Process exit status (0 on clean shutdown, 1 if the socket could not be
+        bound, e.g. port <1024 without privileges).
+    """
     args = parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.debug else logging.INFO,
@@ -778,8 +991,11 @@ def main(argv: list[str] | None = None) -> int:
         log.error("cannot start server: %s", exc)
         return 1
 
-    def _stop(_signum, _frame):
+    def _stop(_signum: int, _frame: object) -> None:
+        """SIGINT/SIGTERM handler: ask serve_forever() to return cleanly."""
         log.info("shutting down")
+        # shutdown() blocks until serve_forever() exits, so call it off-thread
+        # to avoid deadlocking against the signal handler.
         threading.Thread(target=httpd.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, _stop)
