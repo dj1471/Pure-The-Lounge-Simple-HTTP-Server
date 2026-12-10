@@ -82,10 +82,13 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(resp.status, 200)
         self.assertIsNone(resp.getheader("Set-Cookie"))
 
-    def test_unknown_action_rejected(self):
-        resp, _ = self.request("POST", "/radioportal/content.cds",
-                               body="action=SomethingElse")
-        self.assertEqual(resp.status, 400)
+    def test_unknown_post_action_acknowledged(self):
+        # Non-login POSTs are answered with a valid SOAP ack (never 400) so the
+        # radio can't fall into a retry loop.
+        resp, data = self.request("POST", "/radioportal/content.cds",
+                                  body="action=SomethingElse")
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"</s:Envelope>", data)
 
     def test_oversized_body_rejected(self):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -100,13 +103,18 @@ class ServerTest(unittest.TestCase):
     # --- portal endpoints -------------------------------------------------
 
     def test_content_actions(self):
+        # Root element follows the firmware's own response names: most are
+        # X_<action>Response, but GetSystemUpdateID/Browse/Search are not.
+        unprefixed = {"GetSystemUpdateID", "Browse", "Search"}
         for action in ("GetSystemUpdateID", "X_GetNameList", "X_GetInfo",
                        "X_DMDUserInfo", "X_GetUserInfo", "Browse",
                        "X_GetFilterList", "X_DMDGetSecurityNonce"):
             resp, data = self.request("GET",
                                       f"/radioportal/content.cds?action={action}")
             self.assertEqual(resp.status, 200, action)
-            self.assertIn(f"X_{action}Response".encode(), data, action)
+            base = action[2:] if action.startswith("X_") else action
+            root = f"{base}Response" if base in unprefixed else f"X_{base}Response"
+            self.assertIn(f"u:{root}".encode(), data, action)
 
     def test_getinfo_has_no_third_party_endpoints(self):
         _, data = self.request("GET", "/radioportal/content.cds?action=X_GetInfo")
@@ -145,6 +153,27 @@ class ServerTest(unittest.TestCase):
                                "/radioportal/content.cds?action=GetSystemUpdateID")
         self.assertIn(b"<Id>", data)
         self.assertNotIn(b"<pure:Id>", data)
+
+    FW_ACTIONS = ["Browse", "GetSystemUpdateID", "Search", "X_AddFav",
+                  "X_BrowseByLetter", "X_ClearFav", "X_DMDGetSecurityNonce",
+                  "X_DMDGetTopupAmounts", "X_DMDGetTrackPrice", "X_DMDPurchaseTrack",
+                  "X_DMDTopup", "X_DMDUserInfo", "X_DeviceAttributeChanged",
+                  "X_GetAppletPrefs", "X_GetFilterList", "X_GetInfo",
+                  "X_GetNameList", "X_GetSoftwareUpgradeList", "X_GetUserInfo",
+                  "X_InstallApplet", "X_RegisterDevice", "X_RegisterUser",
+                  "X_RemoveFav", "X_SetAppletPrefs", "X_Status",
+                  "X_UninstallApplet", "X_UnregisterDevice"]
+
+    def test_every_firmware_action_handled(self):
+        # Every action the firmware can emit must get a 200 with a well-formed
+        # SOAP body carrying the correct <u:...Response> root.
+        for action in self.FW_ACTIONS:
+            resp, data = self.request(
+                "GET", f"/radioportal/content.cds?action={action}")
+            self.assertEqual(resp.status, 200, action)
+            root = pls._response_element(action)
+            self.assertIn(f"<u:{root}".encode(), data, action)
+            self.assertIn(b"</s:Envelope>", data, action)
 
     def test_login_accepted_requires_cookie(self):
         # Firmware accepts X_Login only when the reply contains both an

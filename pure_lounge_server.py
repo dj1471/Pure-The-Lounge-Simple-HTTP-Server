@@ -126,14 +126,35 @@ SOAP_ENV = (
     '</s:Body></s:Envelope>'
 )
 
+# Most actions reply with <u:X_<action>Response>, but a few are named without
+# the X_ prefix in the firmware's own response tables and in the captured
+# portal replies (pcap): GetSystemUpdateID/Browse/Search/GetSearchCapabilities/
+# GetSortCapabilities. Sending the wrong root name makes the radio treat the
+# reply as invalid and retry.
+_NO_X_PREFIX = frozenset({
+    "GetSystemUpdateID", "Browse", "Search",
+    "GetSearchCapabilities", "GetSortCapabilities",
+})
+
+
+def _response_element(action: str) -> str:
+    # Actions arrive either as "X_GetInfo" (already prefixed) or "Login"; the
+    # correct response root is action-name + "Response", with an "X_" prefix
+    # except for the handful of unprefixed UPnP-style ones.
+    base = action[2:] if action.startswith("X_") else action
+    if base in _NO_X_PREFIX:
+        return f"{base}Response"
+    return f"X_{base}Response"
+
 
 def soap(action: str, inner: str = "") -> bytes:
-    """Wrap `inner` in the radio's expected X_<action>Response envelope."""
+    """Wrap `inner` in the radio's expected <u:...Response> envelope."""
+    tag = _response_element(action)
     resp = (
-        f'<u:X_{action}Response '
+        f'<u:{tag} '
         'xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">'
         f"{inner}"
-        f"</u:X_{action}Response>"
+        f"</u:{tag}>"
     )
     return SOAP_ENV.format(body=resp).encode("utf-8")
 
@@ -338,8 +359,12 @@ class PureHandler(BaseHTTPRequestHandler):
 
         action = (form.get("action") or [""])[0]
         if action != "X_Login":
-            log.info("ignoring unsupported POST action=%r", action)
-            self._status(400)
+            # Any other POSTed action (e.g. X_RegisterDevice/X_RegisterUser on
+            # first boot, favourites): acknowledge with a valid SOAP envelope so
+            # the radio never falls into an error/retry loop. The firmware sends
+            # everything except login as GET in practice, but be lenient.
+            log.info("acknowledging POST action=%r", action)
+            self._xml(soap(action[2:] if action.startswith("X_") else action))
             return
 
         credential = (form.get("pure:CredentialObject") or [""])[0]
