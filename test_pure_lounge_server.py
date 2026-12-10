@@ -129,6 +129,17 @@ class ServerTest(unittest.TestCase):
         self.assertIn(b"+", data)
         self.assertIn("text/html", resp.getheader("Content-Type", ""))
 
+    def test_gettime_honours_requested_timezone(self):
+        # RAF (UTC+0/1) vs Berlin (+1/+2) must differ by roughly an hour.
+        _, de = self.request(
+            "GET", "/radioportal/simple.cds?action=GetTime&Timezone=Europe%2FBerlin")
+        _, utc = self.request(
+            "GET", "/radioportal/simple.cds?action=GetTime&Timezone=UTC")
+        # Extract the trailing offset; they should not be identical strings.
+        self.assertNotEqual(de, utc)
+        self.assertTrue(de.endswith(b"+01:00") or de.endswith(b"+02:00"), de)
+        self.assertTrue(utc.endswith(b"+00:00"), utc)
+
     def test_getsystemupdateid_uses_plain_id(self):
         _, data = self.request("GET",
                                "/radioportal/content.cds?action=GetSystemUpdateID")

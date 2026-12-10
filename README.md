@@ -98,6 +98,14 @@ and returns the plain-text `time=DD/MM/YYYY HH:MM:SS±HH:MM` body (as
 matters. It also tolerates the radio closing sockets mid-reply, so ordinary
 client resets no longer produce tracebacks.
 
+**Timezone:** the radio sends `Timezone=<Area/City>` in the `GetTime` request and
+parses the reply with `strptime("%d/%m/%Y%n%H:%M:%S")` — it ignores the `±HH:MM`
+suffix and applies its own TZ separately (`0x100b721c`, `setenv`). So the offset
+is cosmetic; what matters is the local wall-clock in the requested zone. The
+server therefore renders the time in the **radio's requested timezone** via
+`zoneinfo` (the pcap's `+02:00` was just the original tester's Berlin zone), and
+falls back to server-local for an unknown zone.
+
 `pure_lounge_server.py` answers all of step 2–4 locally and serves a local
 m3u/asx (step 5) — with none of the third-party endpoints from `ConfigData`.
 

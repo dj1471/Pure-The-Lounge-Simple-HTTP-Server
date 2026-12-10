@@ -144,12 +144,26 @@ def _esc(text: str) -> str:
     )
 
 
-def _lounge_time() -> str:
-    """Timestamp format the portal used: 'DD/MM/YYYY HH:MM:SS+HH:MM'."""
-    t = time.localtime()
-    off = time.strftime("%z") or "+0000"
+def _lounge_time(tz_name: str | None = None) -> str:
+    """Timestamp in the portal's format 'DD/MM/YYYY HH:MM:SS+HH:MM'.
+
+    The radio's GetTime parser uses strptime("%d/%m/%Y%n%H:%M:%S") — it does
+    not read the offset — and applies its own TZ separately, so what matters is
+    the *local* wall-clock in the requested zone. If the radio supplied a
+    Timezone=... query parameter, honour it via zoneinfo; else use server-local.
+    """
+    from datetime import datetime
+    tz = None
+    if tz_name:
+        try:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(tz_name)
+        except Exception:  # noqa: BLE001 - unknown tz -> fall back to local
+            tz = None
+    now = datetime.now(tz) if tz else datetime.now().astimezone()
+    off = now.strftime("%z") or "+0000"
     colon = f"{off[:3]}:{off[3:]}" if len(off) >= 5 else off
-    return time.strftime("%d/%m/%Y %H:%M:%S", t) + colon
+    return now.strftime("%d/%m/%Y %H:%M:%S") + colon
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +385,8 @@ class PureHandler(BaseHTTPRequestHandler):
 
         if action == "X_GetInfo":
             # Time plus a ConfigData block with every obsolete endpoint removed.
-            now = _lounge_time()
+            tz = (qs.get("pure:Timezone") or qs.get("Timezone") or [None])[0]
+            now = _lounge_time(tz)
             config = (
                 '&lt;Entry Key="StatusUpdateInterval" Value="10" UpdateID="1" /&gt;'
             )
@@ -449,7 +464,8 @@ class PureHandler(BaseHTTPRequestHandler):
         if action == "GetTime":
             # Real portal returns plain text `time=DD/MM/YYYY HH:MM:SS±HH:MM`
             # as text/html (not XML) — the radio parses this for clock sync.
-            body = f"time={_lounge_time()}".encode("utf-8")
+            tz = (qs.get("Timezone") or [None])[0]
+            body = f"time={_lounge_time(tz)}".encode("utf-8")
             self._send(200, body, "text/html; charset=utf-8")
             return
         self._xml(soap(action or "Unknown"))
