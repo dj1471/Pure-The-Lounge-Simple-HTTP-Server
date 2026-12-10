@@ -1,40 +1,16 @@
 #!/usr/bin/env python3
-"""
-Pure "The Lounge" local replacement service (hardened successor to
-2023-05-03-pure-server.py).
+"""Local replacement for Pure's retired "The Lounge" portal.
 
-What this does
---------------
-Pure's Lounge portal (radio.thelounge.com, p.flowlive.com, media.thelounge.com,
-www.thelounge.com/...) was shut down in May 2023. This server answers the
-requests a Pure Siesta Flow / Evoke Wi-Fi radio still makes so that:
+Pure shut down its Lounge servers (radio.thelounge.com, p.flowlive.com, …) in
+May 2023. This process answers the HTTP requests a Pure Siesta Flow / Evoke
+Wi-Fi radio still makes, so its internet-radio and alarm "Lounge" source keep
+working without contacting Pure. It serves only the radio's own endpoints and
+never makes outbound connections itself.
 
-  * Internet radio + alarm-clock "Lounge" source keep working (self-hosted),
-  * every advertisement / shop / track-purchase / remote-telemetry feature of
-    the obsolete portal is switched off locally,
-  * the radio is never redirected to a third party (privacy / security).
+Run it (see README.md for DNS/firewall setup and rationale):
 
-Everything the radio used to fetch from Pure's network is answered locally: no
-XML/HTML or media from Pure is fetched on the radio's behalf, and by default no
-data about the radio is read from or written to any external host.
-
-Scope
------
-This is a network service replacement, NOT a firmware image. The radio's own
-binary (conwy.app.elf) is a signed AlphaMosaic VideoCore/uClibc executable that
-can only be changed through Pure's signed upgrade path, so code on the device
-cannot be replaced. See README.md ("Replacing the firmware") for why that is,
-and for how to keep the radio off the public internet entirely.
-
-Run it
-------
-    sudo python3 pure_lounge_server.py --radio-url http://192.168.0.10:8000/live.mp3
-
-Security defaults:
-    * binds to 127.0.0.1 unless --host is given explicitly,
-    * refuses requests/filenames for anything not on an explicit allow-list,
-    * caps request bodies, rejects oversized headers, no directory listing,
-    * never forwards the radio's identity (MAC) to anyone.
+    sudo python3 pure_lounge_server.py \
+        --radio-url http://HOST:PORT/stream   # a stream, or a .m3u/.pls playlist
 """
 
 from __future__ import annotations
@@ -88,8 +64,13 @@ SERVICE_HOSTS = frozenset(
 # application/x-www-form-urlencoded login forms, so anything bigger is either
 # a bug or an attempt to exhaust memory; reject it with 413.
 MAX_CONTENT_LENGTH = 64 * 1024
-DEFAULT_RADIO_URL = "http://127.0.0.1:8000/live.mp3"
-DEFAULT_HOST = "127.0.0.1"  # loopback by default: opt in to serving the LAN
+# The URL we hand the radio in our m3u/asx and Browse result. There is no
+# sensible built-in default (it must point at *your* stream), so it is required
+# on the command line; this empty default only means "not configured yet".
+DEFAULT_RADIO_URL = ""
+# Listen on all interfaces by default: the radio is a separate device on the
+# LAN and must be able to reach this server. Use --host to pin one interface.
+DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 80
 
 # The two-step X_Login handshake is distinguished purely by the length of the
@@ -313,8 +294,10 @@ class Lounge:
     the small pool of session tokens handed out during login.
     """
 
-    # The single stream the radio is pointed at, served as an m3u and as the
-    # Browse result. Any mp3/aac stream the radio can decode will work.
+    # The URL the radio is told to play: either a direct audio stream
+    # (http://host:port/stream) or another playlist (Shoutcast/Icecast .m3u/.pls),
+    # which the radio then fetches and follows to the actual stream. This is
+    # what ends up inside the m3u we serve and in the Browse <res>.
     radio_url: str = DEFAULT_RADIO_URL
     # The station title shown in the radio's menu.
     stream_name: str = "Local Internet Radio"
@@ -534,7 +517,7 @@ class PureHandler(BaseHTTPRequestHandler):
         """
         host = self._host()
         if host not in SERVICE_HOSTS:
-            # Unknown Host: don't serve anything, don't leak who we are.
+            # Only answer under a known Pure hostname; anything else gets 421.
             log.warning(
                 "ignored request for unrecognised Host %r (not a Pure hostname)",
                 host,
@@ -617,7 +600,8 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         credential = _first(form, "pure:CredentialObject")
-        # MAC is deliberately not logged (privacy). Length identifies the phase.
+        # The phase is identified by credential length; the MAC is not needed
+        # and is not logged. See the pcap/FIRMWARE-RE-NOTES for the handshake.
         if len(credential) == CRED_LEN_PHASE_1:
             log.info("login phase 1 (128-char credential) -> sending session key")
         elif len(credential) == CRED_LEN_PHASE_2:
@@ -927,8 +911,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--host",
         default=DEFAULT_HOST,
-        help=f"Address to bind (default: {DEFAULT_HOST}; "
-        "use 0.0.0.0 or the LAN IP to serve the radio)",
+        help=f"Interface to bind (default: {DEFAULT_HOST} = all interfaces; "
+        "pin a single address if you prefer)",
     )
     parser.add_argument(
         "--port",
@@ -938,8 +922,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--radio-url",
-        default=DEFAULT_RADIO_URL,
-        help=f"Audio stream the radio should play " f"(default: {DEFAULT_RADIO_URL})",
+        "--stream-url",
+        dest="radio_url",
+        required=True,
+        metavar="URL",
+        help="URL the radio should play. Either a direct audio stream "
+        "(http://host:port/stream.mp3) or a playlist the radio will follow "
+        "(a Shoutcast/Icecast .m3u or .pls). This value is placed in the m3u "
+        "we serve and in the Browse result.",
     )
     parser.add_argument(
         "--stream-name",
@@ -978,6 +968,12 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     lounge = Lounge(radio_url=args.radio_url, stream_name=args.stream_name)
+    if not args.radio_url.strip():
+        log.error(
+            "no --radio-url given: provide the stream or playlist the "
+            "radio should play"
+        )
+        return 2
     try:
         httpd = build_server(lounge, args.host, args.port)
     except PermissionError:
@@ -1002,7 +998,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _stop)
 
     log.info(
-        "serving on http://%s:%d (stream: %s)", args.host, args.port, args.radio_url
+        "serving on http://%s:%d (radio plays: %s)", args.host, args.port, args.radio_url
     )
     log.info(
         "waiting for the radio; each request will be logged below "

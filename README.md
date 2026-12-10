@@ -7,7 +7,7 @@ Pure shut the portal down on 9 May 2023.
 
 Two things live here:
 
-1. **`pure_lounge_server.py`** — a hardened, self-contained replacement for the
+1. **`pure_lounge_server.py`** — a self-contained replacement for the
    original `2023-05-03-pure-server.py`. It answers only what the radio asks
    *it* to answer, keeps internet radio + the alarm-clock "Lounge" source
    working, and switches off the obsolete adverts / shop / track-purchase /
@@ -124,42 +124,60 @@ can't be fed an unsigned image. This is the safe answer and does not trigger
 the retry loop.
 
 ## Requirements
-- Redirect, on your router, the Pure hostnames to this server's LAN IP.
-  The original notes used LANCOM and `192.168.0.123`; this machine's LAN
-  address is `192.168.0.10`. Map at least:
+- Redirect, on your router, the Pure hostnames to the machine running this
+  server (its LAN IP — e.g. `192.168.1.50`; use whatever your box actually has).
+  Map at least:
   - `radio.thelounge.com`
   - `radio.flowworld.com` (also listed so the CNAME target is covered)
   - `p.flowlive.com`
   - `media.thelounge.com`, `i.img.co`, `r.pure.com`, `new.thelounge.com`,
     `connect.pure.com`, `www.thelounge.com`, `www.pure.com` (answered blank)
 - Block the radio from reaching the internet directly (firewall/DNS pin-hole)
-  so nothing beyond this server is contacted. Example LANCOM:
+  so nothing beyond this server is contacted. Example LANCOM (replace
+  `192.168.1.50` with your server's IP):
   ```
   cd /Setup/DNS/DNS-List
-  add radio.thelounge.com 0 192.168.0.10
-  add radio.flowworld.com 0 192.168.0.10
-  add p.flowlive.com 0 192.168.0.10
+  add radio.thelounge.com 0 192.168.1.50
+  add radio.flowworld.com 0 192.168.1.50
+  add p.flowlive.com 0 192.168.1.50
   ```
 - Python 3.9+ (standard library only). Port 80 needs root.
 
 ## Usage
 
 ```bash
-# Serve the radio on the LAN (binds explicitly; default is loopback only)
-sudo python3 pure_lounge_server.py --host 192.168.0.10 \
-    --radio-url http://192.168.0.10:8000/live.mp3 --stream-name "Local FM"
+# Serve the radio on the LAN. --radio-url is required: point it at whatever
+# the radio should play (a direct stream, or a Shoutcast/Icecast .m3u/.pls
+# playlist which the radio will fetch and follow).
+sudo python3 pure_lounge_server.py \
+    --radio-url http://radio.example.org:8000/stream.mp3 --stream-name "My Station"
 
-# Non-root test on a high port
-python3 pure_lounge_server.py --port 8080 --radio-url http://example:8000/x.mp3 -v
+# Pin a single interface and use a non-privileged port for testing
+python3 pure_lounge_server.py --host 127.0.0.1 --port 8080 \
+    --radio-url http://radio.example.org:8000/stream.mp3 --debug
 ```
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--host` | `127.0.0.1` | Bind address. Loopback by default; use the LAN IP (or `0.0.0.0`) to serve the radio |
+| `--radio-url` / `--stream-url` | *(required)* | URL the radio plays: a direct audio stream **or** a `.m3u`/`.pls` playlist it will follow. Placed in the m3u we serve and the Browse result |
+| `--host` | `0.0.0.0` | Interface to bind. All interfaces by default (the radio is another device); pin a single address if you prefer |
 | `--port` | `80` | Listen port |
-| `--radio-url` | `http://127.0.0.1:8000/live.mp3` | Stream the radio should play |
 | `--stream-name` | `Local Internet Radio` | Station title |
 | `--debug`, `-d` (alias `-v`) | off | Detailed debug output: raw requests, headers, response bodies, credential plaintext |
+
+### Addressing and access
+The server must be reachable from the radio, so it listens on `0.0.0.0` (all
+interfaces) by default; restrict it with `--host` if you want. It still only
+answers requests whose `Host` header is one of the Pure hostnames (anything else
+gets `421`), caps POST bodies at 64 KiB, uses socket timeouts, and never opens
+outbound connections — but those are defence in depth, not a reason to bind to
+loopback (which would make it unusable from the radio).
+
+### Why a URL, and why a playlist is fine
+The real portal's m3u contained a URL that the radio then fetched; in the
+capture that was itself another playlist (`…/high.m3u`) which finally listed the
+stream (`…/radio.mp3`). So `--radio-url` may point straight at a stream or at a
+playlist — either works; the radio follows playlists itself.
 
 By default the log shows **one readable line per request** so you can follow
 what the radio is doing, e.g.:
@@ -178,16 +196,14 @@ headers, the response body, and the decrypted credential.
 ### What it changes vs the old server
 - **Self-contained:** every answer is generated locally. The old portal's advert,
   editorial, shop, track-purchase, album-art and shortlink endpoints are either
-  removed from `X_GetInfo` or answered blank — the radio never reaches them.
-- **Privacy:** the radio's MAC is neither logged nor stored (the old script logged
-  the full credential and thus the MAC). `X_DMDUserInfo` returns no account data;
-  purchase/top-up actions are acknowledged without any transaction.
-- **Hardened HTTP:** `Host` allow-list (`421` for anything else), request body cap
-  (64 KiB → `413`), socket timeouts, `Cache-Control: no-store`, `nosniff`,
-  `HttpOnly` session cookie, no directory traversal (every path maps to a fixed
-  response, never to a file), loopback bind by default, clean SIGINT/SIGTERM.
-- **Tests:** `python3 -m unittest -v test_pure_lounge_server.py` replays the pcap
-  request shapes (15 tests).
+  removed from `X_GetInfo` or answered blank, so the radio never reaches them.
+- **No account/shop data:** `X_DMDUserInfo` returns no account data and
+  purchase/top-up actions are acknowledged without any transaction. The radio's
+  MAC is not logged (the old script logged the whole credential, MAC included).
+- **HTTP hardening:** `Host` allow-list, request-body cap, socket timeouts,
+  `Cache-Control: no-store`, `nosniff`, `HttpOnly` session cookie, and no path is
+  ever mapped to a file on disk (every route returns a fixed response).
+- **Tests:** `python3 -m unittest -v test_pure_lounge_server.py test_lounge_crypto.py test_conwy_scan.py`.
 
 ## Reverse engineering the login
 Goal: recover how the radio derives the 128/140-char `CredentialObject` and the
@@ -251,7 +267,7 @@ The server already operates as a faithful *black-box* replacement regardless,
 so the radio keeps working and stays local while this analysis continues.
 
 ## Files
-- `pure_lounge_server.py` — hardened replacement service.
+- `pure_lounge_server.py` — local replacement service.
 - `test_pure_lounge_server.py` — tests replaying the captured traffic.
 - `disas-conwy.sh` — reproducible META disassembly of `conwy.app.elf`.
 - `lounge_re_funcs.py` — find the login/crypto routines in `conwy.dis`.

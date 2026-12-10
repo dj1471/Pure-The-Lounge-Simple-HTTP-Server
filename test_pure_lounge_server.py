@@ -275,8 +275,9 @@ class ServerTest(unittest.TestCase):
             resp, data = self.request("GET", "/r/../../etc/passwd.m3u")
             self.assertIn(b"#EXTM3U", data)
 
-    def test_default_bind_is_loopback(self):
-        self.assertEqual(pls.DEFAULT_HOST, "127.0.0.1")
+    def test_default_bind_is_all_interfaces(self):
+        # The radio is a separate device, so the default must be reachable.
+        self.assertEqual(pls.DEFAULT_HOST, "0.0.0.0")
 
     def test_client_abort_does_not_break_server(self):
         # Radio-style: open a socket, send a login, close without reading.
