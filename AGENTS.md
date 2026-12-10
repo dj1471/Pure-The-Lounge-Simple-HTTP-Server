@@ -84,8 +84,10 @@ python3 pure_lounge_server.py --host 127.0.0.1 --port 8080 \
     --radio-url http://radio.example.org:8000/stream.m3u --debug
 ```
 
-`--radio-url` is **required** and may be a direct audio stream **or** a
-Shoutcast/Icecast `.m3u`/`.pls` playlist (the radio follows playlists).
+`--radio-url` is optional and may be a direct audio stream **or** a
+Shoutcast/Icecast `.m3u`/`.pls` playlist (the radio follows playlists). If it is
+unset the server returns an empty playlist (nothing to play) but still answers
+every other request.
 
 Firmware RE (optional; needs podman):
 ```bash

@@ -88,9 +88,9 @@ reach it; use `--host` to pin one address.
 ## Usage
 
 ```bash
-# Serve the radio on the LAN. --radio-url is required: point it at whatever the
-# radio should play — a direct stream, or a Shoutcast/Icecast .m3u/.pls playlist
-# (the radio follows playlists itself).
+# Serve the radio on the LAN, telling it what to play. --radio-url is optional:
+# point it at a direct stream or a Shoutcast/Icecast .m3u/.pls playlist (the
+# radio follows playlists itself); omit it to serve an empty playlist.
 sudo python3 pure_lounge_server.py \
     --radio-url http://radio.example.org:8000/stream.mp3 --stream-name "My Station"
 
@@ -101,7 +101,7 @@ python3 pure_lounge_server.py --host 127.0.0.1 --port 8080 \
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--radio-url` / `--stream-url` | *(required)* | URL the radio plays: a direct audio stream **or** a `.m3u`/`.pls` playlist it will follow |
+| `--radio-url` / `--stream-url` | *(unset)* | URL the radio plays: a direct audio stream **or** a `.m3u`/`.pls` playlist it will follow. Optional — if omitted the server serves an empty playlist (nothing to play) but still answers every other endpoint |
 | `--host` | `0.0.0.0` | Interface to bind (all interfaces by default; pin one address if you prefer) |
 | `--port` | `80` | Listen port |
 | `--stream-name` | `Local Internet Radio` | Station title |

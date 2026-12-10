@@ -250,6 +250,19 @@ class ServerTest(unittest.TestCase):
             self.assertIn(ctype, data)
             self.assertIn(b"192.168.0.10:8000/live.mp3", data)
 
+    def test_playlist_and_browse_when_no_stream(self):
+        # With no --radio-url the server still answers: an empty (header-only,
+        # valid) m3u, an ASX without <REF>, and a Browse item without <res>.
+        lounge = pls.Lounge(radio_url="")
+        self.assertTrue(lounge.playlist().startswith(b"#EXTM3U\n"))
+        self.assertNotIn(b"http", lounge.playlist())
+        self.assertIn(b"<ASX", lounge.asx())
+        self.assertNotIn(b"<REF", lounge.asx())
+        handler = type("H", (pls.PureHandler,), {"lounge": lounge})
+        browse = handler._browse_results(handler, "Browse")
+        self.assertNotIn("<res", browse)
+        self.assertIn("<dc:title>", browse)
+
     def test_retired_advert_endpoint_is_blank(self):
         resp, data = self.request(
             "GET", "/adverts/advert.php", host="media.thelounge.com"

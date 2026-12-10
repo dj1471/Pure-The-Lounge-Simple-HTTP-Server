@@ -314,23 +314,29 @@ class Lounge:
         """Build the m3u playlist pointing at :attr:`radio_url`.
 
         The ``#EXT-IMG-INF`` line is what the original p.flowlive.com returned
-        and tells the radio the format (SHOUTCAST MP3 @ 128 kbps).
+        and tells the radio the format (SHOUTCAST MP3 @ 128 kbps). With no
+        ``radio_url`` configured the playlist is empty (no entry to play), which
+        is still a valid m3u the radio can parse.
         """
-        body = (
+        header = (
             "#EXTM3U\n"
             "#EXT-IMG-INF:IS-PLAYLIST=TRUE,StreamFormat=SHOUTCAST/SHOUTCAST,"
             "AudioFormat=MP3,Bitrate=128\n"
-            f"{self.radio_url}\n"
         )
-        return body.encode("utf-8")
+        entry = f"{self.radio_url}\n" if self.radio_url else ""
+        return (header + entry).encode("utf-8")
 
     def asx(self) -> bytes:
-        """Build the equivalent ASX playlist (used by media.thelounge.com URLs)."""
+        """Build the equivalent ASX playlist (used by media.thelounge.com URLs).
+
+        With no ``radio_url`` configured the entry carries no ``<REF>``.
+        """
+        ref = f'<REF HREF="{_esc(self.radio_url)}" />\n' if self.radio_url else ""
         body = (
             '<ASX version="3.0">\n'
             "<ENTRY>\n"
             f"<TITLE>{_esc(self.stream_name)}</TITLE>\n"
-            f'<REF HREF="{_esc(self.radio_url)}" />\n'
+            f"{ref}"
             "</ENTRY>\n"
             "</ASX>\n"
         )
@@ -765,19 +771,24 @@ class PureHandler(BaseHTTPRequestHandler):
 
         The radio expects a UPnP DIDL-Lite document inside ``<Result>``. We
         expose exactly one item whose ``<res>`` points at :attr:`Lounge.radio_url`
-        (playing an m3u/asx there is equally fine). ``<NumberReturned>`` /
-        ``<TotalMatches>`` are fixed because the catalogue never changes.
+        (playing an m3u/asx there is equally fine); with no URL configured the
+        item carries no ``<res>`` so it simply isn't playable. ``<NumberReturned>``
+        / ``<TotalMatches>`` are fixed because the catalogue never changes.
         """
         lounge = self.lounge
         # A single local station object, matching the radio's Browse response.
+        res = (
+            '<res protocolInfo="http-get:*:audio/mpeg:*">'
+            f"{_esc(lounge.radio_url)}</res>"
+            if lounge.radio_url
+            else ""
+        )
         didl = (
             "<DIDL-Lite>"
             '<item id="local-1" parentID="0" restricted="1">'
             f"<dc:title>{_esc(lounge.stream_name)}</dc:title>"
             "<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>"
-            '<res protocolInfo="http-get:*:audio/mpeg:*">'
-            f"{_esc(lounge.radio_url)}"
-            "</res></item></DIDL-Lite>"
+            f"{res}</item></DIDL-Lite>"
         )
         return (
             f"<Result>{didl}</Result>"
@@ -922,12 +933,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--radio-url",
         "--stream-url",
         dest="radio_url",
-        required=True,
+        default=DEFAULT_RADIO_URL,
         metavar="URL",
         help="URL the radio should play. Either a direct audio stream "
         "(http://host:port/stream.mp3) or a playlist the radio will follow "
-        "(a Shoutcast/Icecast .m3u or .pls). This value is placed in the m3u "
-        "we serve and in the Browse result.",
+        "(a Shoutcast/Icecast .m3u or .pls). Optional: if omitted the server "
+        "serves an empty playlist (you can still use it for the other "
+        "endpoints). Placed in the m3u we serve and in the Browse result.",
     )
     parser.add_argument(
         "--stream-name",
@@ -967,11 +979,7 @@ def main(argv: list[str] | None = None) -> int:
 
     lounge = Lounge(radio_url=args.radio_url, stream_name=args.stream_name)
     if not args.radio_url.strip():
-        log.error(
-            "no --radio-url given: provide the stream or playlist the "
-            "radio should play"
-        )
-        return 2
+        log.info("no --radio-url set: playlists/Browse will contain no stream")
     try:
         httpd = build_server(lounge, args.host, args.port)
     except PermissionError:
@@ -999,7 +1007,7 @@ def main(argv: list[str] | None = None) -> int:
         "serving on http://%s:%d (radio plays: %s)",
         args.host,
         args.port,
-        args.radio_url,
+        args.radio_url or "(no stream configured)",
     )
     log.info(
         "waiting for the radio; each request will be logged below "
