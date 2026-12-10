@@ -50,7 +50,6 @@ application (`conwy.app.elf`) and a loosely-related META emulation harness.
 | `FIRMWARE-RE-NOTES.md` | Firmware identity, tooling, located routines, findings. |
 | `conwy.app.elf` | The radio's Lounge application binary (input to the RE tools). |
 | `Siesta-Flow-after-coldboot-play-lounge.pcap` | Ground-truth capture of the portal. |
-| `2023-05-03-pure-server.py` | Original upstream script, **kept verbatim for history — do not lint, format, or "fix" it.** |
 
 Generated artifacts (git-ignored): `conwy.dis`, `.conwy_metag.elf`,
 `emu-harness/harness`, `emu-harness/enc2`, `emu-harness/seg*.bin`, caches.
@@ -113,4 +112,3 @@ python3 lounge_re_funcs.py
    the pcap (and `lounge_re_funcs.py`/`conwy.dis` when needed).
 3. Update `README.md` (user-facing) and/or `FIRMWARE-RE-NOTES.md` (RE) rather
    than leaving knowledge only in code comments.
-4. Don't reformat or edit `2023-05-03-pure-server.py`.

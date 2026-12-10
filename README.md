@@ -7,11 +7,10 @@ Pure shut the portal down on 9 May 2023.
 
 Two things live here:
 
-1. **`pure_lounge_server.py`** — a self-contained replacement for the
-   original `2023-05-03-pure-server.py`. It answers only what the radio asks
-   *it* to answer, keeps internet radio + the alarm-clock "Lounge" source
-   working, and switches off the obsolete adverts / shop / track-purchase /
-   telemetry behaviour locally.
+1. **`pure_lounge_server.py`** — a self-contained replacement for Pure's retired
+   Lounge portal. It answers only what the radio asks *it* to answer, keeps
+   internet radio + the alarm-clock "Lounge" source working, and switches off the
+   obsolete adverts / shop / track-purchase / telemetry behaviour locally.
 2. **Notes on the firmware** — what `conwy.app.elf` actually is, why it cannot
    be replaced with custom firmware, and the direction of the reverse
    engineering on the login key.
@@ -279,7 +278,6 @@ so the radio keeps working and stays local while this analysis continues.
   scripts kept for the record.
 - `conwy_scan.py` — string/VA lookup helpers; `test_conwy_scan.py` — its tests.
 - `FIRMWARE-RE-NOTES.md` — firmware identity, tooling and located routines.
-- `2023-05-03-pure-server.py` — original emulator (kept for history).
 - `Siesta-Flow-after-coldboot-play-lounge.pcap` — capture of the radio talking to
   `radio.thelounge.com` → `radio.flowworld.com` and `p.flowlive.com`.
 - `conwy.app.elf` — the radio's Lounge application binary from v5.1 firmware.

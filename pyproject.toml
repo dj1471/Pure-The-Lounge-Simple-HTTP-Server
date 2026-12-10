@@ -1,9 +1,8 @@
 [tool.ruff]
 line-length = 88
 target-version = "py314"
-# 2023-05-03-pure-server.py is the original upstream script, kept verbatim for
-# history; don't lint/reformat it.
-extend-exclude = ["2023-05-03-pure-server.py", "conwy.dis"]
+# conwy.dis is a generated disassembly dump, not source.
+extend-exclude = ["conwy.dis"]
 
 [tool.ruff.lint]
 # pycodestyle (E/W), Pyflakes (F), isort (I), pyupgrade (UP), bugbear (B),
@@ -20,7 +19,6 @@ ignore = [
 [tool.black]
 line-length = 88
 target-version = ["py314"]
-extend-exclude = "2023-05-03-pure-server.py"
 
 [tool.mypy]
 python_version = "3.14"
