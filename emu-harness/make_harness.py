@@ -12,7 +12,7 @@ Result: ./harness , run it with `qemu-meta harness`. It prints the derived key.
 
 Requires binutils-metag-linux-gnu (e.g. in a Fedora container) and a built
 qemu-meta (see ../FIRMWARE-RE-NOTES.md). The serial number is a compile-time
-constant in harness.s (default 242091RE000108).
+constant in harness.s (default REDACTED-SERIAL).
 """
 
 import os

@@ -66,7 +66,7 @@ def derive():
 def main():
     import sys
 
-    serial = sys.argv[1] if len(sys.argv) > 1 else "242091RE000108"
+    serial = sys.argv[1] if len(sys.argv) > 1 else "REDACTED-SERIAL"
     out_key, out2 = derive()
     print(f"serial        : {serial}")
     print(f"SEED32        : {SEED32.hex()}")

@@ -86,7 +86,7 @@ my_memcpy:
 
     .section .memory,"aw"
     .org 0x0000
-serial:     .ascii "242091RE000108"
+serial:     .ascii "REDACTED-SERIAL"
             .byte 0
     .org 0x0100
 keybuf:     .space 64,0

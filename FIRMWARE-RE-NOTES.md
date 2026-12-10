@@ -70,7 +70,7 @@ CredentialObject = base64( Blowfish_CBC( key, plaintext ) )   # zero IV
 
 `0x100a8f00(serial, out_key, &len, out2, &len2)` was executed directly under the
 META user-mode emulator (`qemu-meta`, built from `img-meta/qemu`). Its output,
-identical for different serials (`242091RE000108` and `999999XX999999`):
+identical for different serials (`REDACTED-SERIAL` and `999999XX999999`):
 
 ```
 out_key (32 bytes) = "super secret key 54321 pure 2007"
