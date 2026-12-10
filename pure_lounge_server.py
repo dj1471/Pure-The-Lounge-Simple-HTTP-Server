@@ -40,6 +40,8 @@ Security defaults:
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import logging
 import os
 import signal
@@ -48,9 +50,15 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from typing import ClassVar
+from urllib.parse import parse_qs, unquote, urlparse
+from xml.sax.saxutils import escape as xml_escape
+from zoneinfo import ZoneInfo
+
+import lounge_crypto as lc
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -58,21 +66,22 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 # Hostnames the radio asks our DNS (router) to resolve. Each one is answered
 # only by this service; nothing is ever forwarded upstream from here.
-SERVICE_HOSTS = frozenset({
-    "radio.thelounge.com",
-    "radio.flowworld.com",
-    "p.flowlive.com",
-    "media.thelounge.com",
-    "i.img.co",
-    "r.pure.com",
-    "new.thelounge.com",
-    "connect.pure.com",
-    "www.thelounge.com",
-    "www.pure.com",
-})
+SERVICE_HOSTS = frozenset(
+    {
+        "radio.thelounge.com",
+        "radio.flowworld.com",
+        "p.flowlive.com",
+        "media.thelounge.com",
+        "i.img.co",
+        "r.pure.com",
+        "new.thelounge.com",
+        "connect.pure.com",
+        "www.thelounge.com",
+        "www.pure.com",
+    }
+)
 
-MAX_CONTENT_LENGTH = 64 * 1024          # POST bodies are tiny form posts
-MAX_LINE = 8 * 1024                     # request line + each header
+MAX_CONTENT_LENGTH = 64 * 1024  # POST bodies are tiny form posts
 DEFAULT_RADIO_URL = "http://127.0.0.1:8000/live.mp3"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 80
@@ -96,16 +105,16 @@ def decode_credential(credential: str) -> bytes | None:
     The plaintext is device/session data (nonce + token), so it is usually
     binary; this is for diagnostics/validation, not text parsing.
     """
+    if not credential:
+        return None
     try:
-        import base64
-        import lounge_crypto as lc
-        raw = base64.b64decode(credential + "=" * (-len(credential) % 4))
-    except Exception:  # noqa: BLE001 - anything malformed is just "unknown"
+        raw = base64.b64decode(credential + "=" * (-len(credential) % 4), validate=True)
+    except binascii.Error:
         return None
     if not raw or len(raw) % 8:
         return None
-    bf = lc.Blowfish(LOUNGE_KEY)
-    return bf.decrypt_cbc(raw)
+    return lc.Blowfish(LOUNGE_KEY).decrypt_cbc(raw)
+
 
 # Static key returned by the original portal (see pcap). The client's derived
 # proof is not yet modelled; every login is nevertheless accepted locally.
@@ -122,8 +131,8 @@ SOAP_ENV = (
     '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
     's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/" '
     'xmlns:pure="http://pure.com/portal/soap"><s:Body>'
-    '{body}'
-    '</s:Body></s:Envelope>'
+    "{body}"
+    "</s:Body></s:Envelope>"
 )
 
 # Most actions reply with <u:X_<action>Response>, but a few are named without
@@ -131,17 +140,22 @@ SOAP_ENV = (
 # portal replies (pcap): GetSystemUpdateID/Browse/Search/GetSearchCapabilities/
 # GetSortCapabilities. Sending the wrong root name makes the radio treat the
 # reply as invalid and retry.
-_NO_X_PREFIX = frozenset({
-    "GetSystemUpdateID", "Browse", "Search",
-    "GetSearchCapabilities", "GetSortCapabilities",
-})
+_NO_X_PREFIX = frozenset(
+    {
+        "GetSystemUpdateID",
+        "Browse",
+        "Search",
+        "GetSearchCapabilities",
+        "GetSortCapabilities",
+    }
+)
 
 
 def _response_element(action: str) -> str:
     # Actions arrive either as "X_GetInfo" (already prefixed) or "Login"; the
     # correct response root is action-name + "Response", with an "X_" prefix
     # except for the handful of unprefixed UPnP-style ones.
-    base = action[2:] if action.startswith("X_") else action
+    base = action.removeprefix("X_")
     if base in _NO_X_PREFIX:
         return f"{base}Response"
     return f"X_{base}Response"
@@ -151,7 +165,7 @@ def soap(action: str, inner: str = "") -> bytes:
     """Wrap `inner` in the radio's expected <u:...Response> envelope."""
     tag = _response_element(action)
     resp = (
-        f'<u:{tag} '
+        f"<u:{tag} "
         'xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">'
         f"{inner}"
         f"</u:{tag}>"
@@ -160,9 +174,8 @@ def soap(action: str, inner: str = "") -> bytes:
 
 
 def _esc(text: str) -> str:
-    return (
-        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    )
+    """XML-escape a value (stdlib; escapes &, <, >)."""
+    return xml_escape(text)
 
 
 def _lounge_time(tz_name: str | None = None) -> str:
@@ -173,13 +186,11 @@ def _lounge_time(tz_name: str | None = None) -> str:
     the *local* wall-clock in the requested zone. If the radio supplied a
     Timezone=... query parameter, honour it via zoneinfo; else use server-local.
     """
-    from datetime import datetime
     tz = None
     if tz_name:
         try:
-            from zoneinfo import ZoneInfo
             tz = ZoneInfo(tz_name)
-        except Exception:  # noqa: BLE001 - unknown tz -> fall back to local
+        except (KeyError, ValueError):  # unknown/invalid zone -> server-local
             tz = None
     now = datetime.now(tz) if tz else datetime.now().astimezone()
     off = now.strftime("%z") or "+0000"
@@ -211,9 +222,15 @@ _ACTION_HELP = {
 }
 
 
-def describe_request(method: str, path: str, qs: dict) -> str:
+def _first(qs: dict[str, list[str]], key: str, default: str = "") -> str:
+    """First value for a query parameter, or `default` when absent/empty."""
+    vals = qs.get(key)
+    return vals[0] if vals else default
+
+
+def describe_request(method: str, path: str, qs: dict[str, list[str]]) -> str:
     """Human-readable summary of what the radio asked for."""
-    action = (qs.get("action") or [""])[0] if qs else ""
+    action = _first(qs, "action")
     if path == "/radioportal/simple.cds" and action == "GetTime":
         return "clock sync (GetTime)"
     if action:
@@ -232,6 +249,7 @@ def describe_request(method: str, path: str, qs: dict) -> str:
 # Service state (created once per process)
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class Lounge:
     radio_url: str = DEFAULT_RADIO_URL
@@ -241,7 +259,7 @@ class Lounge:
     # of stable ids so the radio's Browse calls resolve to the local stream.
     object_id: str = "F388286"
     prefer_local_only: bool = True
-    _sessions: dict[str, dict] = field(default_factory=dict)
+    _sessions: dict[str, float] = field(default_factory=dict)  # token -> created
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def playlist(self) -> bytes:
@@ -269,21 +287,23 @@ class Lounge:
 # HTTP handler
 # ---------------------------------------------------------------------------
 
+
 class PureHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "pure-lounge-local/1"
     sys_version = ""
-    lounge: Lounge = None  # injected by build_server()
+    # Injected as a subclass attribute by build_server() before use.
+    lounge: ClassVar[Lounge]
 
     # -- safety limits -----------------------------------------------------
 
-    def setup(self):
+    def setup(self) -> None:
         super().setup()
         # Bound the time a slow/stuck client can hold a thread.
         self.connection.settimeout(30)
         self._status_code = 0
 
-    def handle_one_request(self):
+    def handle_one_request(self) -> None:
         """Tolerate the radio resetting the connection mid-exchange.
 
         The Siesta Flow closes sockets abruptly (e.g. when it abandons a
@@ -291,7 +311,7 @@ class PureHandler(BaseHTTPRequestHandler):
         """
         try:
             super().handle_one_request()
-        except (ConnectionResetError, BrokenPipeError, socket.timeout):
+        except (ConnectionResetError, BrokenPipeError, TimeoutError):
             self.close_connection = True
 
     def _read_body(self) -> bytes | None:
@@ -307,8 +327,13 @@ class PureHandler(BaseHTTPRequestHandler):
 
     # -- response helpers --------------------------------------------------
 
-    def _send(self, status: int, body: bytes, ctype: str = "text/plain; charset=utf-8",
-              extra: dict[str, str] | None = None) -> None:
+    def _send(
+        self,
+        status: int,
+        body: bytes,
+        ctype: str = "text/plain; charset=utf-8",
+        extra: dict[str, str] | None = None,
+    ) -> None:
         try:
             self.send_response(status)
             self._status_code = status
@@ -323,8 +348,12 @@ class PureHandler(BaseHTTPRequestHandler):
             if self.command != "HEAD" and body:
                 self.wfile.write(body)
             if body:
-                log.debug("response %d (%d bytes): %s", status, len(body),
-                          body[:400].decode("utf-8", "replace"))
+                log.debug(
+                    "response %d (%d bytes): %s",
+                    status,
+                    len(body),
+                    body[:400].decode("utf-8", "replace"),
+                )
         except (ConnectionResetError, BrokenPipeError):
             # The radio hung up before we finished replying; nothing to do.
             self.close_connection = True
@@ -341,13 +370,14 @@ class PureHandler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").strip().lower()
         return host.split(":", 1)[0]
 
-    def do_GET(self):  # noqa: N802 (http.server API)
+    # http.server dispatch methods (names fixed by the framework).
+    def do_GET(self) -> None:
         self._serve("GET")
 
-    def do_HEAD(self):  # noqa: N802
+    def do_HEAD(self) -> None:
         self._serve("HEAD")
 
-    def do_POST(self):  # noqa: N802
+    def do_POST(self) -> None:
         self._serve("POST")
 
     def _serve(self, method: str) -> None:
@@ -355,10 +385,8 @@ class PureHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         qs = parse_qs(parsed.query, keep_blank_values=True)
         what = describe_request(method, parsed.path, qs)
-        log.debug("request from %s: %s %s", self.client_address[0],
-                  method, self.path)
-        for key in ("Host", "Content-Type", "Content-Length", "Cookie",
-                    "Pure-Config"):
+        log.debug("request from %s: %s %s", self.client_address[0], method, self.path)
+        for key in ("Host", "Content-Type", "Content-Length", "Cookie", "Pure-Config"):
             v = self.headers.get(key)
             if v is not None:
                 log.debug("  %s: %s", key, v)
@@ -366,15 +394,23 @@ class PureHandler(BaseHTTPRequestHandler):
             self._dispatch(method)
         finally:
             status = self._status_code or 0
-            log.info("%s %-4s %s -> %d  [%s]",
-                     self.client_address[0], method, parsed.path, status, what)
+            log.info(
+                "%s %-4s %s -> %d  [%s]",
+                self.client_address[0],
+                method,
+                parsed.path,
+                status,
+                what,
+            )
 
     def _dispatch(self, method: str) -> None:
         host = self._host()
         if host not in SERVICE_HOSTS:
             # Unknown Host: don't serve anything, don't leak who we are.
-            log.warning("ignored request for unrecognised Host %r "
-                        "(not a Pure hostname)", host)
+            log.warning(
+                "ignored request for unrecognised Host %r " "(not a Pure hostname)",
+                host,
+            )
             self._status(421)  # Misdirected Request
             return
 
@@ -407,8 +443,7 @@ class PureHandler(BaseHTTPRequestHandler):
             self._send(200, b"", "text/plain; charset=utf-8")
             return
 
-        log.warning("unexpected request %s %s (host=%s) -> 404",
-                    method, path, host)
+        log.warning("unexpected request %s %s (host=%s) -> 404", method, path, host)
         self._status(404)
 
     # -- X_Login handshake -------------------------------------------------
@@ -418,23 +453,24 @@ class PureHandler(BaseHTTPRequestHandler):
         if body is None:
             return
         try:
-            form = parse_qs(unquote(body.decode("utf-8", "replace")),
-                            keep_blank_values=True)
-        except Exception:  # noqa: BLE001 - malformed input is just a 400
+            form = parse_qs(
+                unquote(body.decode("utf-8", "replace")), keep_blank_values=True
+            )
+        except Exception:
             self._status(400)
             return
 
-        action = (form.get("action") or [""])[0]
+        action = _first(form, "action")
         if action != "X_Login":
             # Any other POSTed action (e.g. X_RegisterDevice/X_RegisterUser on
             # first boot, favourites): acknowledge with a valid SOAP envelope so
             # the radio never falls into an error/retry loop. The firmware sends
             # everything except login as GET in practice, but be lenient.
             log.info("radio posted %s (acknowledged)", action or "unknown action")
-            self._xml(soap(action[2:] if action.startswith("X_") else action))
+            self._xml(soap(action.removeprefix("X_")))
             return
 
-        credential = (form.get("pure:CredentialObject") or [""])[0]
+        credential = _first(form, "pure:CredentialObject")
         # MAC is deliberately not logged (privacy). Length identifies the phase.
         if len(credential) == CRED_LEN_PHASE_1:
             log.info("login phase 1 (128-char credential) -> sending session key")
@@ -455,7 +491,7 @@ class PureHandler(BaseHTTPRequestHandler):
             # Session established: hand out a local, server-side session token.
             token = os.urandom(48).hex()
             with self.lounge._lock:
-                self.lounge._sessions[token] = {"t": time.time()}
+                self.lounge._sessions[token] = time.time()
             self._xml(
                 soap("Login"),
                 {"Set-Cookie": f"sdata={token}; Path=/; HttpOnly"},
@@ -468,8 +504,7 @@ class PureHandler(BaseHTTPRequestHandler):
     # -- content.cds -------------------------------------------------------
 
     def _handle_content(self, qs: dict[str, list[str]]) -> None:
-        action = (qs.get("action") or [""])[0]
-        lounge = self.lounge
+        action = _first(qs, "action")
 
         if action == "GetSystemUpdateID":
             self._xml(soap(action, "<Id>1</Id>"))
@@ -477,24 +512,33 @@ class PureHandler(BaseHTTPRequestHandler):
 
         if action == "X_GetNameList":
             # Region/language lists the radio used for its menus.
-            self._xml(soap(action,
-                           "<pure:NameList>&lt;upnp:region&gt;GB{United Kingdom}"
-                           "&lt;/upnp:region&gt;</pure:NameList>"))
+            self._xml(
+                soap(
+                    action,
+                    "<pure:NameList>&lt;upnp:region&gt;GB{United Kingdom}"
+                    "&lt;/upnp:region&gt;</pure:NameList>",
+                )
+            )
             return
 
         if action == "X_GetInfo":
             # Time plus a ConfigData block with every obsolete endpoint removed.
-            tz = (qs.get("pure:Timezone") or qs.get("Timezone") or [None])[0]
+            tz = _first(qs, "pure:Timezone") or _first(qs, "Timezone") or None
             now = _lounge_time(tz)
             config = (
                 '&lt;Entry Key="StatusUpdateInterval" Value="10" UpdateID="1" /&gt;'
             )
-            self._xml(soap(action, (
-                f"<pure:CurrentTime>{_esc(now)}</pure:CurrentTime>"
-                "<pure:UserInfo>&lt;RegRadioCount&gt;1&lt;/RegRadioCount&gt;"
-                "</pure:UserInfo><pure:SoftwareUpgrades />"
-                f"<pure:ConfigData>{config}</pure:ConfigData>"
-            )))
+            self._xml(
+                soap(
+                    action,
+                    (
+                        f"<pure:CurrentTime>{_esc(now)}</pure:CurrentTime>"
+                        "<pure:UserInfo>&lt;RegRadioCount&gt;1&lt;/RegRadioCount&gt;"
+                        "</pure:UserInfo><pure:SoftwareUpgrades />"
+                        f"<pure:ConfigData>{config}</pure:ConfigData>"
+                    ),
+                )
+            )
             return
 
         if action == "X_DMDUserInfo":
@@ -503,9 +547,13 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         if action == "X_GetUserInfo":
-            self._xml(soap(action,
-                           "<pure:UserInfo>&lt;RegRadioCount&gt;1&lt;/RegRadioCount&gt;"
-                           "</pure:UserInfo>"))
+            self._xml(
+                soap(
+                    action,
+                    "<pure:UserInfo>&lt;RegRadioCount&gt;1&lt;/RegRadioCount&gt;"
+                    "</pure:UserInfo>",
+                )
+            )
             return
 
         if action in ("Browse", "X_BrowseByLetter", "Search"):
@@ -513,8 +561,12 @@ class PureHandler(BaseHTTPRequestHandler):
             return
 
         if action == "X_GetFilterList":
-            self._xml(soap(action, "<pure:FilterList>dc:title,upnp:class,desc"
-                                   "</pure:FilterList>"))
+            self._xml(
+                soap(
+                    action,
+                    "<pure:FilterList>dc:title,upnp:class,desc" "</pure:FilterList>",
+                )
+            )
             return
 
         if action == "X_GetSoftwareUpgradeList":
@@ -531,14 +583,23 @@ class PureHandler(BaseHTTPRequestHandler):
             self._xml(soap(action))
             return
 
-        if action in ("X_AddFav", "X_RemoveFav", "X_ClearFav",
-                      "X_DeviceAttributeChanged", "X_SetAppletPrefs",
-                      "X_InstallApplet", "X_UninstallApplet",
-                      "X_RegisterUser", "X_RegisterDevice",
-                      "X_UnregisterDevice",
-                      "X_DMDGetTrackPrice", "X_DMDGetTopupAmounts",
-                      "X_DMDTopup", "X_DMDPurchaseTrack",
-                      "X_DMDGetSecurityNonce"):
+        if action in (
+            "X_AddFav",
+            "X_RemoveFav",
+            "X_ClearFav",
+            "X_DeviceAttributeChanged",
+            "X_SetAppletPrefs",
+            "X_InstallApplet",
+            "X_UninstallApplet",
+            "X_RegisterUser",
+            "X_RegisterDevice",
+            "X_UnregisterDevice",
+            "X_DMDGetTrackPrice",
+            "X_DMDGetTopupAmounts",
+            "X_DMDTopup",
+            "X_DMDPurchaseTrack",
+            "X_DMDGetSecurityNonce",
+        ):
             # Features we intentionally ignore locally: acknowledgements only.
             log.debug("ignoring retired action %s (acknowledged)", action)
             self._xml(soap(action))
@@ -555,7 +616,7 @@ class PureHandler(BaseHTTPRequestHandler):
             '<item id="local-1" parentID="0" restricted="1">'
             f"<dc:title>{_esc(lounge.stream_name)}</dc:title>"
             "<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>"
-            "<res protocolInfo=\"http-get:*:audio/mpeg:*\">"
+            '<res protocolInfo="http-get:*:audio/mpeg:*">'
             f"{_esc(lounge.radio_url)}"
             "</res></item></DIDL-Lite>"
         )
@@ -568,12 +629,12 @@ class PureHandler(BaseHTTPRequestHandler):
     # -- simple.cds --------------------------------------------------------
 
     def _handle_simple(self, qs: dict[str, list[str]]) -> None:
-        action = (qs.get("action") or [""])[0]
+        action = _first(qs, "action")
         if action == "GetTime":
             # Real portal returns plain text `time=DD/MM/YYYY HH:MM:SS±HH:MM`
             # as text/html (not XML) — the radio parses this for clock sync.
-            tz = (qs.get("Timezone") or [None])[0]
-            body = f"time={_lounge_time(tz)}".encode("utf-8")
+            tz = _first(qs, "Timezone") or None
+            body = f"time={_lounge_time(tz)}".encode()
             self._send(200, body, "text/html; charset=utf-8")
             return
         self._xml(soap(action or "Unknown"))
@@ -587,12 +648,24 @@ class PureHandler(BaseHTTPRequestHandler):
 def _is_retired(path: str, host: str) -> bool:
     """Endpoints that only existed to advertise, shop, or phone home."""
     retired_prefixes = (
-        "/adverts/", "/defaultobject/", "/contentsearch/", "/editorial",
-        "/l/api/", "/uk/api/", "/mobile/help", "/me",
+        "/adverts/",
+        "/defaultobject/",
+        "/contentsearch/",
+        "/editorial",
+        "/l/api/",
+        "/uk/api/",
+        "/mobile/help",
+        "/me",
     )
-    retired_hosts = {"media.thelounge.com", "i.img.co", "r.pure.com",
-                     "new.thelounge.com", "connect.pure.com",
-                     "www.thelounge.com", "www.pure.com"}
+    retired_hosts = {
+        "media.thelounge.com",
+        "i.img.co",
+        "r.pure.com",
+        "new.thelounge.com",
+        "connect.pure.com",
+        "www.thelounge.com",
+        "www.pure.com",
+    }
     return host in retired_hosts or path.startswith(retired_prefixes)
 
 
@@ -600,21 +673,29 @@ def _is_retired(path: str, host: str) -> bool:
 # Throttled, thread-per-connection server
 # ---------------------------------------------------------------------------
 
+
 class Server(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 16
 
-    def __init__(self, addr, handler, *args, **kwargs):
+    def __init__(
+        self,
+        addr: tuple[str, int],
+        handler: type[BaseHTTPRequestHandler],
+    ) -> None:
         if ":" in addr[0]:
             self.address_family = socket.AF_INET6
-        super().__init__(addr, handler, *args, **kwargs)
+        super().__init__(addr, handler)
 
-    def handle_error(self, request, client_address):
+    def handle_error(
+        self,
+        request: socket.socket | tuple[bytes, socket.socket],
+        client_address: tuple[str, int],
+    ) -> None:
         """Don't spray tracebacks for ordinary client disconnects."""
-        import sys
         exc = sys.exc_info()[1]
-        if isinstance(exc, (ConnectionResetError, BrokenPipeError, socket.timeout)):
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError, TimeoutError)):
             log.debug("client %s disconnected", client_address)
             return
         super().handle_error(request, client_address)
@@ -629,25 +710,45 @@ def build_server(lounge: Lounge, host: str, port: int) -> Server:
 # CLI
 # ---------------------------------------------------------------------------
 
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Local replacement for Pure's retired 'The Lounge' portal. "
-                    "Answers only the radio's own service requests and disables "
-                    "all obsolete third-party (ads/shop/telemetry) behaviour.")
-    parser.add_argument("--host", default=DEFAULT_HOST,
-                        help=f"Address to bind (default: {DEFAULT_HOST}; "
-                             "use 0.0.0.0 or the LAN IP to serve the radio)")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT,
-                        help=f"Port to listen on (default: {DEFAULT_PORT})")
-    parser.add_argument("--radio-url", default=DEFAULT_RADIO_URL,
-                        help=f"Audio stream the radio should play "
-                             f"(default: {DEFAULT_RADIO_URL})")
-    parser.add_argument("--stream-name", default="Local Internet Radio",
-                        help="Display name of the station")
-    parser.add_argument("--debug", "-d", "--verbose", "-v", dest="debug",
-                        action="store_true",
-                        help="Enable detailed debugging output (raw requests, "
-                             "headers, bodies, credential plaintext)")
+        "Answers only the radio's own service requests and disables "
+        "all obsolete third-party (ads/shop/telemetry) behaviour."
+    )
+    parser.add_argument(
+        "--host",
+        default=DEFAULT_HOST,
+        help=f"Address to bind (default: {DEFAULT_HOST}; "
+        "use 0.0.0.0 or the LAN IP to serve the radio)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help=f"Port to listen on (default: {DEFAULT_PORT})",
+    )
+    parser.add_argument(
+        "--radio-url",
+        default=DEFAULT_RADIO_URL,
+        help=f"Audio stream the radio should play " f"(default: {DEFAULT_RADIO_URL})",
+    )
+    parser.add_argument(
+        "--stream-name",
+        default="Local Internet Radio",
+        help="Display name of the station",
+    )
+    parser.add_argument(
+        "--debug",
+        "-d",
+        "--verbose",
+        "-v",
+        dest="debug",
+        action="store_true",
+        help="Enable detailed debugging output (raw requests, "
+        "headers, bodies, credential plaintext)",
+    )
     return parser.parse_args(argv)
 
 
@@ -655,8 +756,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.debug else logging.INFO,
-        format="%(asctime)s  %(message)s" if not args.debug
-        else "%(asctime)s [%(levelname)s] %(message)s",
+        format=(
+            "%(asctime)s  %(message)s"
+            if not args.debug
+            else "%(asctime)s [%(levelname)s] %(message)s"
+        ),
         datefmt="%H:%M:%S" if not args.debug else "%Y-%m-%d %H:%M:%S",
     )
 
@@ -664,8 +768,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         httpd = build_server(lounge, args.host, args.port)
     except PermissionError:
-        log.error("permission denied binding %s:%d (port <1024 needs root)",
-                  args.host, args.port)
+        log.error(
+            "permission denied binding %s:%d (port <1024 needs root)",
+            args.host,
+            args.port,
+        )
         return 1
     except OSError as exc:
         log.error("cannot start server: %s", exc)
@@ -678,10 +785,13 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
 
-    log.info("serving on http://%s:%d (stream: %s)", args.host, args.port,
-             args.radio_url)
-    log.info("waiting for the radio; each request will be logged below "
-             "(use --debug for detail)")
+    log.info(
+        "serving on http://%s:%d (stream: %s)", args.host, args.port, args.radio_url
+    )
+    log.info(
+        "waiting for the radio; each request will be logged below "
+        "(use --debug for detail)"
+    )
     try:
         httpd.serve_forever()
     finally:

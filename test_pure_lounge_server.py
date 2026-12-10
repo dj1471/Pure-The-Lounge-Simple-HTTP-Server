@@ -10,11 +10,10 @@ import os
 import sys
 import threading
 import unittest
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import pure_lounge_server as pls  # noqa: E402
-
+import pure_lounge_server as pls
 
 CRED_PHASE_1 = (
     "K2qBkol3P%2BDtHCvM0ikO6x4tzLmwJDft%2FrcRScMDBAjQdF8A0Tul06DfmKg9HVrY8mum"
@@ -30,8 +29,9 @@ HOST = "radio.thelounge.com"
 class ServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.lounge = pls.Lounge(radio_url="http://192.168.0.10:8000/live.mp3",
-                                stream_name="Test FM")
+        cls.lounge = pls.Lounge(
+            radio_url="http://192.168.0.10:8000/live.mp3", stream_name="Test FM"
+        )
         cls.httpd = pls.build_server(cls.lounge, "127.0.0.1", 0)
         cls.port = cls.httpd.server_address[1]
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
@@ -57,9 +57,11 @@ class ServerTest(unittest.TestCase):
 
     def login(self, cred):
         return self.request(
-            "POST", "/radioportal/content.cds",
+            "POST",
+            "/radioportal/content.cds",
             body=f"action=X_Login&pure:CredentialObject={cred}"
-                 "&pure:MAC=5CDAD4BA85CC&pure:PV=221Nd")
+            "&pure:MAC=5CDAD4BA85CC&pure:PV=221Nd",
+        )
 
     # --- handshake --------------------------------------------------------
 
@@ -78,15 +80,16 @@ class ServerTest(unittest.TestCase):
         self.assertIn("HttpOnly", cookie)
 
     def test_unknown_credential_still_acked_without_cookie(self):
-        resp, data = self.login("short")
+        resp, _ = self.login("short")
         self.assertEqual(resp.status, 200)
         self.assertIsNone(resp.getheader("Set-Cookie"))
 
     def test_unknown_post_action_acknowledged(self):
         # Non-login POSTs are answered with a valid SOAP ack (never 400) so the
         # radio can't fall into a retry loop.
-        resp, data = self.request("POST", "/radioportal/content.cds",
-                                  body="action=SomethingElse")
+        resp, data = self.request(
+            "POST", "/radioportal/content.cds", body="action=SomethingElse"
+        )
         self.assertEqual(resp.status, 200)
         self.assertIn(b"</s:Envelope>", data)
 
@@ -106,20 +109,32 @@ class ServerTest(unittest.TestCase):
         # Root element follows the firmware's own response names: most are
         # X_<action>Response, but GetSystemUpdateID/Browse/Search are not.
         unprefixed = {"GetSystemUpdateID", "Browse", "Search"}
-        for action in ("GetSystemUpdateID", "X_GetNameList", "X_GetInfo",
-                       "X_DMDUserInfo", "X_GetUserInfo", "Browse",
-                       "X_GetFilterList", "X_DMDGetSecurityNonce"):
-            resp, data = self.request("GET",
-                                      f"/radioportal/content.cds?action={action}")
+        for action in (
+            "GetSystemUpdateID",
+            "X_GetNameList",
+            "X_GetInfo",
+            "X_DMDUserInfo",
+            "X_GetUserInfo",
+            "Browse",
+            "X_GetFilterList",
+            "X_DMDGetSecurityNonce",
+        ):
+            resp, data = self.request(
+                "GET", f"/radioportal/content.cds?action={action}"
+            )
             self.assertEqual(resp.status, 200, action)
-            base = action[2:] if action.startswith("X_") else action
+            base = action.removeprefix("X_")
             root = f"{base}Response" if base in unprefixed else f"X_{base}Response"
             self.assertIn(f"u:{root}".encode(), data, action)
 
     def test_getinfo_has_no_third_party_endpoints(self):
         _, data = self.request("GET", "/radioportal/content.cds?action=X_GetInfo")
-        for dead in (b"thelounge.com/adverts", b"img.co", b"editorial",
-                     b"media.thelounge.com"):
+        for dead in (
+            b"thelounge.com/adverts",
+            b"img.co",
+            b"editorial",
+            b"media.thelounge.com",
+        ):
             self.assertNotIn(dead, data)
 
     def test_firmware_update_advertises_nothing(self):
@@ -127,10 +142,12 @@ class ServerTest(unittest.TestCase):
         # build (no <SoftwareUpgrade>, no download Url) so the radio won't try
         # to fetch firmware.
         resp, data = self.request(
-            "GET", "/radioportal/content.cds?action=X_GetSoftwareUpgradeList&pure:SwBuild=64")
+            "GET",
+            "/radioportal/content.cds?action=X_GetSoftwareUpgradeList&pure:SwBuild=64",
+        )
         self.assertEqual(resp.status, 200)
         self.assertIn(b"X_GetSoftwareUpgradeListResponse", data)
-        self.assertNotIn(b"SoftwareUpgrade>", data)   # no entry element
+        self.assertNotIn(b"SoftwareUpgrade>", data)  # no entry element
         self.assertNotIn(b"Url", data)
         # X_GetInfo must also carry an empty <pure:SoftwareUpgrades />.
         _, info = self.request("GET", "/radioportal/content.cds?action=X_GetInfo")
@@ -139,13 +156,15 @@ class ServerTest(unittest.TestCase):
 
     def test_browse_points_at_local_stream(self):
         _, data = self.request(
-            "GET", "/radioportal/content.cds?action=Browse&ObjectID=F388286")
+            "GET", "/radioportal/content.cds?action=Browse&ObjectID=F388286"
+        )
         self.assertIn(b"http://192.168.0.10:8000/live.mp3", data)
         self.assertIn(b"Test FM", data)
 
     def test_simple_gettime(self):
         resp, data = self.request(
-            "GET", "/radioportal/simple.cds?action=GetTime&Timezone=Europe%2FBerlin")
+            "GET", "/radioportal/simple.cds?action=GetTime&Timezone=Europe%2FBerlin"
+        )
         self.assertEqual(resp.status, 200)
         # Real portal returns plain `time=DD/MM/YYYY HH:MM:SS+HH:MM` (text/html).
         self.assertTrue(data.startswith(b"time="), data)
@@ -155,36 +174,60 @@ class ServerTest(unittest.TestCase):
     def test_gettime_honours_requested_timezone(self):
         # RAF (UTC+0/1) vs Berlin (+1/+2) must differ by roughly an hour.
         _, de = self.request(
-            "GET", "/radioportal/simple.cds?action=GetTime&Timezone=Europe%2FBerlin")
+            "GET", "/radioportal/simple.cds?action=GetTime&Timezone=Europe%2FBerlin"
+        )
         _, utc = self.request(
-            "GET", "/radioportal/simple.cds?action=GetTime&Timezone=UTC")
+            "GET", "/radioportal/simple.cds?action=GetTime&Timezone=UTC"
+        )
         # Extract the trailing offset; they should not be identical strings.
         self.assertNotEqual(de, utc)
-        self.assertTrue(de.endswith(b"+01:00") or de.endswith(b"+02:00"), de)
+        self.assertTrue(de.endswith((b"+01:00", b"+02:00")), de)
         self.assertTrue(utc.endswith(b"+00:00"), utc)
 
     def test_getsystemupdateid_uses_plain_id(self):
-        _, data = self.request("GET",
-                               "/radioportal/content.cds?action=GetSystemUpdateID")
+        _, data = self.request(
+            "GET", "/radioportal/content.cds?action=GetSystemUpdateID"
+        )
         self.assertIn(b"<Id>", data)
         self.assertNotIn(b"<pure:Id>", data)
 
-    FW_ACTIONS = ["Browse", "GetSystemUpdateID", "Search", "X_AddFav",
-                  "X_BrowseByLetter", "X_ClearFav", "X_DMDGetSecurityNonce",
-                  "X_DMDGetTopupAmounts", "X_DMDGetTrackPrice", "X_DMDPurchaseTrack",
-                  "X_DMDTopup", "X_DMDUserInfo", "X_DeviceAttributeChanged",
-                  "X_GetAppletPrefs", "X_GetFilterList", "X_GetInfo",
-                  "X_GetNameList", "X_GetSoftwareUpgradeList", "X_GetUserInfo",
-                  "X_InstallApplet", "X_RegisterDevice", "X_RegisterUser",
-                  "X_RemoveFav", "X_SetAppletPrefs", "X_Status",
-                  "X_UninstallApplet", "X_UnregisterDevice"]
+    FW_ACTIONS = (
+        "Browse",
+        "GetSystemUpdateID",
+        "Search",
+        "X_AddFav",
+        "X_BrowseByLetter",
+        "X_ClearFav",
+        "X_DMDGetSecurityNonce",
+        "X_DMDGetTopupAmounts",
+        "X_DMDGetTrackPrice",
+        "X_DMDPurchaseTrack",
+        "X_DMDTopup",
+        "X_DMDUserInfo",
+        "X_DeviceAttributeChanged",
+        "X_GetAppletPrefs",
+        "X_GetFilterList",
+        "X_GetInfo",
+        "X_GetNameList",
+        "X_GetSoftwareUpgradeList",
+        "X_GetUserInfo",
+        "X_InstallApplet",
+        "X_RegisterDevice",
+        "X_RegisterUser",
+        "X_RemoveFav",
+        "X_SetAppletPrefs",
+        "X_Status",
+        "X_UninstallApplet",
+        "X_UnregisterDevice",
+    )
 
     def test_every_firmware_action_handled(self):
         # Every action the firmware can emit must get a 200 with a well-formed
         # SOAP body carrying the correct <u:...Response> root.
         for action in self.FW_ACTIONS:
             resp, data = self.request(
-                "GET", f"/radioportal/content.cds?action={action}")
+                "GET", f"/radioportal/content.cds?action={action}"
+            )
             self.assertEqual(resp.status, 200, action)
             root = pls._response_element(action)
             self.assertIn(f"<u:{root}".encode(), data, action)
@@ -198,8 +241,10 @@ class ServerTest(unittest.TestCase):
         self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
 
     def test_playlist_endpoints(self):
-        for path, ctype in (("/r/27/84/8427.m3u", b"#EXTM3U"),
-                            ("/radio/330.asx", b"<ASX")):
+        for path, ctype in (
+            ("/r/27/84/8427.m3u", b"#EXTM3U"),
+            ("/radio/330.asx", b"<ASX"),
+        ):
             resp, data = self.request("GET", path, host="p.flowlive.com")
             self.assertEqual(resp.status, 200)
             self.assertIn(ctype, data)
@@ -207,7 +252,8 @@ class ServerTest(unittest.TestCase):
 
     def test_retired_advert_endpoint_is_blank(self):
         resp, data = self.request(
-            "GET", "/adverts/advert.php", host="media.thelounge.com")
+            "GET", "/adverts/advert.php", host="media.thelounge.com"
+        )
         self.assertEqual(resp.status, 200)
         self.assertEqual(data, b"")
 
@@ -235,16 +281,23 @@ class ServerTest(unittest.TestCase):
     def test_client_abort_does_not_break_server(self):
         # Radio-style: open a socket, send a login, close without reading.
         import socket as _socket
+
         for _ in range(5):
             s = _socket.create_connection(("127.0.0.1", self.port), timeout=5)
-            body = (f"action=X_Login&pure:CredentialObject={CRED_PHASE_2}"
-                    "&pure:MAC=5CDAD4BA85CC&pure:PV=231Nd").encode()
-            s.sendall(b"POST /radioportal/content.cds HTTP/1.1\r\nHost: radio.thelounge.com\r\n"
-                      b"Content-Type: application/x-www-form-urlencoded\r\n"
-                      b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+            body = (
+                f"action=X_Login&pure:CredentialObject={CRED_PHASE_2}"
+                "&pure:MAC=5CDAD4BA85CC&pure:PV=231Nd"
+            ).encode()
+            s.sendall(
+                b"POST /radioportal/content.cds HTTP/1.1\r\nHost: radio.thelounge.com\r\n"
+                b"Content-Type: application/x-www-form-urlencoded\r\n"
+                b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+            )
             s.close()
         # Server still answers a normal request afterwards.
-        resp, _ = self.request("GET", "/radioportal/content.cds?action=GetSystemUpdateID")
+        resp, _ = self.request(
+            "GET", "/radioportal/content.cds?action=GetSystemUpdateID"
+        )
         self.assertEqual(resp.status, 200)
 
 
@@ -265,8 +318,11 @@ class LoggingTests(unittest.TestCase):
 
     def _get(self, action):
         c = HTTPConnection("127.0.0.1", self.port, timeout=5)
-        c.request("GET", f"/radioportal/content.cds?action={action}",
-                  headers={"Host": "radio.thelounge.com"})
+        c.request(
+            "GET",
+            f"/radioportal/content.cds?action={action}",
+            headers={"Host": "radio.thelounge.com"},
+        )
         c.getresponse().read()
         c.close()
 
@@ -288,12 +344,16 @@ class LoggingTests(unittest.TestCase):
         self.assertIn("response 200", joined)
 
     def test_describe_request(self):
-        self.assertIn("GetTime", pls.describe_request(
-            "GET", "/radioportal/simple.cds", {"action": ["GetTime"]}))
-        self.assertIn("X_Login", pls.describe_request(
-            "POST", "/radioportal/content.cds", {}))
-        self.assertIn("m3u", pls.describe_request(
-            "GET", "/r/27/84/8427.m3u", {}))
+        self.assertIn(
+            "GetTime",
+            pls.describe_request(
+                "GET", "/radioportal/simple.cds", {"action": ["GetTime"]}
+            ),
+        )
+        self.assertIn(
+            "X_Login", pls.describe_request("POST", "/radioportal/content.cds", {})
+        )
+        self.assertIn("m3u", pls.describe_request("GET", "/r/27/84/8427.m3u", {}))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,27 @@
+[tool.ruff]
+line-length = 88
+# 2023-05-03-pure-server.py is the original upstream script, kept verbatim for
+# history; don't lint/reformat it.
+extend-exclude = ["2023-05-03-pure-server.py", "conwy.dis"]
+
+[tool.ruff.lint]
+# pycodestyle (E/W), Pyflakes (F), isort (I), pyupgrade (UP), bugbear (B),
+# simplify (SIM), flake8-use-pathlib (PTH), and ruff's own rules (RUF).
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = [
+    "E501",  # line length is handled by black
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Test helper inserts the repo dir on sys.path before importing the module.
+"test_*.py" = ["E402"]
+
+[tool.black]
+line-length = 88
+extend-exclude = "2023-05-03-pure-server.py"
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
