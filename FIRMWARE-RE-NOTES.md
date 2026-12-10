@@ -129,3 +129,62 @@ the radio's NVS (flash), which is out of scope for the network-only approach.
 FREE, DFUSIG(16)`. Kernel modules confirm `metag-linux-*` + Chorus 2 GPIO/I2C/LCD.
 Upstream full firmware implies a **signed** `.dfu` only — so a custom image still
 needs signature work, but *inspection* is unblocked.
+
+## The radio's Lounge protocol (from the capture)
+
+The pcap (`Siesta-Flow-after-coldboot-play-lounge.pcap`) shows the full sequence
+the radio runs against the portal:
+
+1. DNS `radio.thelounge.com` → CNAME `radio.flowworld.com` → an IP.
+2. `POST /radioportal/content.cds` with `action=X_Login`, a **128-char**
+   `pure:CredentialObject`, `pure:MAC`, `pure:PV`.
+   Reply: `X_LoginResponse` containing a 64-char `pure:Response` session key.
+3. A second `X_Login` with a **140-char** `pure:CredentialObject`.
+   Reply: empty `X_LoginResponse` plus `Set-Cookie: sdata=<…>`.
+4. GETs on the same host: `GetSystemUpdateID`, `X_GetNameList`, `X_GetInfo`
+   (server time + a `ConfigData` block of portal endpoints), `GetTime`,
+   `X_DMDUserInfo`, `X_GetUserInfo`, `Browse`.
+5. DNS `p.flowlive.com`, `GET /r/27/84/8427.m3u`, then the URL inside that m3u
+   (itself often another playlist) and finally the audio stream.
+
+### What the portal pushed via `X_GetInfo` → `ConfigData`
+The original server's `ConfigData` told the radio about several endpoints, which
+the radio then fetched directly. None are hard-coded in `conwy.app.elf`; they are
+delivered **by the portal**, so a replacement server that omits them means the
+radio never learns them. In the capture:
+
+| `ConfigData` key | Value (original) | Purpose |
+|------------------|------------------|---------|
+| `AdvertURL` | `http://media.thelounge.com/adverts/advert.php` | in-UI **adverts** |
+| `EditorialAPI` | `http://new.thelounge.com/uk/api/editorial` | editorial content |
+| `ProductSearchURL` | `http://r.pure.com/contentsearch/…` | product search |
+| `DefaultSlideshowServer` | `46.137.120.177` | slideshow / album art |
+| `ShortlinksURL` | `http://new.thelounge.com/l/api/…` | short-link API |
+| `DefaultObjectURL` | `http://media.thelounge.com/defaultobject/` | default album art |
+| `PCDImageUrlTemplate` | `http://i.img.co/…` | album-art image host |
+| `WebHomepage` / `WebHelp` | `connect.pure.com` / `new.thelounge.com` | help/account pages |
+
+Separately, the firmware has a **paid music store** ("DMD"): the actions
+`X_DMDGetTrackPrice`, `X_DMDPurchaseTrack`, `X_DMDTopup`,
+`X_DMDGetTopupAmounts`, `X_DMDUserInfo` plus UI strings such as "Track purchase"
+and "Topup". It also references **Shazam / "PURE Tag"** for audio fingerprinting.
+There is **no evidence of usage/behaviour telemetry** being sent; the outbound
+traffic is login, account/user info, browsing, and fetching adverts/art.
+
+### Login acceptance (why the radio retries when it's unhappy)
+The firmware considers a login successful only when the phase-2 `X_Login` reply
+contains **both** an `X_LoginResponse` **and** a `Set-Cookie` header
+(`0x100b574c` / `0x100b600c`). Without the cookie it sets error state `6` and
+retries in a tight loop. `GetTime` must also be the plain-text
+`time=DD/MM/YYYY HH:MM:SS±HH:MM` body (parsed with `strptime("%d/%m/%Y%n%H:%M:%S")`,
+which ignores the offset), and `GetSystemUpdateID` must use `<Id>`, not
+`<pure:Id>`. Response roots differ: `GetSystemUpdateID`, `Browse`, `Search`,
+`GetSearchCapabilities`, `GetSortCapabilities` have **no** `X_` prefix; most
+others do (`X_GetInfoResponse`, …).
+
+### Firmware update mechanism
+There is no separate update server. `xsoftwareupgrade.c` uses the portal
+(`X_GetSoftwareUpgradeList` with `pure:SwBuild`, plus `<pure:SoftwareUpgrades/>`
+in `X_GetInfo`) and only downloads when the reply carries a `<SoftwareUpgrade>`
+entry (`InternalBuild`/`BuildNumber`/`Version`/`Url`); the image lands in
+`/tmpramfs/dfuimage` and must still be a **signed** `.dfu`.
