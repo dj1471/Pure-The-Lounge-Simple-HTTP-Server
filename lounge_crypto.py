@@ -109,6 +109,25 @@ class Blowfish:
             out += self.encrypt_block(data[i:i + 8])
         return bytes(out)
 
+    def encrypt_cbc(self, data: bytes, iv: bytes = b'\x00' * 8) -> bytes:
+        """Blowfish-CBC as used by the Lounge credential (0x10120304)."""
+        out = bytearray()
+        prev = iv
+        for i in range(0, len(data) - len(data) % 8, 8):
+            blk = bytes(a ^ b for a, b in zip(data[i:i + 8], prev))
+            prev = self.encrypt_block(blk)
+            out += prev
+        return bytes(out)
+
+    def decrypt_cbc(self, data: bytes, iv: bytes = b'\x00' * 8) -> bytes:
+        out = bytearray()
+        prev = iv
+        for i in range(0, len(data) - len(data) % 8, 8):
+            blk = self.decrypt_block(data[i:i + 8])
+            out += bytes(a ^ b for a, b in zip(blk, prev))
+            prev = data[i:i + 8]
+        return bytes(out)
+
 
 # --------------------------------------------------------------------------
 # XTEA (ImaginationKLkey path)

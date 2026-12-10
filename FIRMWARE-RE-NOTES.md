@@ -53,7 +53,7 @@ key is 64 chars → 48 bytes (Blowfish key-schedule size). The relevant Blowfish
 The `CredentialObject` is produced by `portal_encryption.c` as:
 
 ```
-CredentialObject = base64( Blowfish_ECB( key, plaintext ) )
+CredentialObject = base64( Blowfish_CBC( key, plaintext ) )   # zero IV
 ```
 
 - **Blowfish** (`ilibblowfish.c`): key schedule `0x101206b4` is textbook
@@ -84,10 +84,14 @@ key; it is only used to locate the portal record whose `+0x1718` field receives
 this constant (the record's key block is what `xlogin` hands to Blowfish).
 
 This answers the open question from the original project: the credential is
-Blowfish-ECB with the **constant key `"super secret key 54321 pure 2007"`**. The
-captured `CredentialObject` does not decrypt to ASCII with it because the
-encrypted plaintext is binary (a nonce/session value), not text; the ciphertext
-itself is well-formed Blowfish output under this key.
+**Blowfish-CBC** (not ECB) with the **constant key
+`"super secret key 54321 pure 2007"`** and a zero IV. Verified end to end:
+`emu-harness/enc2` runs the firmware's own encrypt core `0x10120970` on
+`"0123456789abcdef"` and produces `903d37b23298eed847aee9851e23cf9c`, which
+`lounge_crypto.Blowfish(...).encrypt_cbc(...)` reproduces exactly
+(`test_lounge_crypto.py::test_cbc_matches_device`). The captured
+`CredentialObject` therefore decrypts to binary session data (an 8-byte
+nonce/timestamp + token), not ASCII — that is expected, not a failure.
 
 ### Can we capture/derive the key from traffic to our own server?
 No — but we no longer need to. The key is constant and was recovered by running

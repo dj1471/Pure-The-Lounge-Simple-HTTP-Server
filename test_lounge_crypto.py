@@ -30,6 +30,14 @@ class BlowfishTests(unittest.TestCase):
         ct = bf.encrypt_ecb(data)
         self.assertEqual(len(ct), 24)
 
+    def test_cbc_matches_device(self):
+        # Vector produced by the actual firmware routine 0x10120970 under
+        # qemu-meta (emu-harness/enc2): key + IV=0.
+        bf = L.Blowfish(b'super secret key 54321 pure 2007')
+        ct = bf.encrypt_cbc(b'0123456789abcdef')
+        self.assertEqual(ct.hex(), '903d37b23298eed847aee9851e23cf9c')
+        self.assertEqual(bf.decrypt_cbc(ct), b'0123456789abcdef')
+
 
 class XteaTests(unittest.TestCase):
     def test_roundtrip(self):

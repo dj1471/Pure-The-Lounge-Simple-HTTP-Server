@@ -8,3 +8,5 @@ emu-harness/harness
 emu-harness/*.o
 emu-harness/seg0.bin
 emu-harness/seg1.bin
+emu-harness/enc2
+emu-harness/encrypt.o

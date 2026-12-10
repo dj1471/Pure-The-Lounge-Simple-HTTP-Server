@@ -168,7 +168,7 @@ server key 64→48 B. The remaining work is now ordinary code reading of those
 routines in `conwy.dis`, not tooling.
 
 ### Recovered Lounge credential pipeline
-`CredentialObject = base64(Blowfish_ECB(key, plaintext))`:
+`CredentialObject = base64(Blowfish_CBC(key, plaintext))`:
 - **Blowfish** — canonical tables in the ELF; key schedule is textbook
   `Blowfish_Init`. `lounge_crypto.py --selftest` reproduces the published test
   vector from the exact embedded tables.
@@ -187,9 +187,11 @@ routines in `conwy.dis`, not tooling.
   the key.
 
 So the algorithm and the key are both fully known, and the key is **not**
-per-device. It is never sent on the wire (`X_Login` carries only ciphertext +
-`MAC`/`PV`), but we no longer need it to be: the replacement server only has to
-echo the two handshake replies, which `pure_lounge_server.py` already does.
+per-device. The cipher mode is **Blowfish-CBC** with a zero IV, verified against
+the firmware's own encrypt core under the emulator. `pure_lounge_server.py`
+uses `lounge_crypto` + the recovered key to decode incoming credentials
+(diagnostic logging); it still only needs to echo the two handshake replies to
+keep the radio working.
 
 The "ImaginationKLkey" XTEA code (`0x1011c304`/`0x1011c268`) is on the
 firmware-upgrade path, not the login path; it is implemented and round-trip

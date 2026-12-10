@@ -24,3 +24,11 @@ qemu-meta harness                 # prints the derived key
 The harness links conwy's two PT_LOAD segments at their original VAs, patches
 the internal allocator `0x1009191c` and the `memcpy` GOT slot to small local
 stubs, sets up a stack, and calls `0x100a8f00` with the serial number.
+
+## Encrypt harness (`encrypt.s` -> `enc2`)
+Runs the firmware's Blowfish credential core directly
+(`0x1012019c` init, `0x10120294` pad, `0x10120304`/`0x10120970` encrypt) on
+`"0123456789abcdef"` with the recovered key, and prints the ciphertext. This
+confirmed the mode is **Blowfish-CBC with a zero IV** — the output
+`903d37b23298eed847aee9851e23cf9c` is reproduced exactly by
+`lounge_crypto.Blowfish(b"super secret key 54321 pure 2007").encrypt_cbc(...)`.

@@ -83,6 +83,30 @@ DEFAULT_PORT = 80
 CRED_LEN_PHASE_1 = 128
 CRED_LEN_PHASE_2 = 140
 
+# Recovered by emulating conwy.app.elf 0x100a8f00 (see emu-harness/ and
+# FIRMWARE-RE-NOTES.md): the radio encrypts the CredentialObject with
+# Blowfish-CBC under this constant key (device-independent).
+LOUNGE_KEY = b"super secret key 54321 pure 2007"
+
+
+def decode_credential(credential: str) -> bytes | None:
+    """base64-decode and Blowfish-CBC-decrypt a CredentialObject.
+
+    Returns the raw plaintext, or None if it is not valid base64/block-sized.
+    The plaintext is device/session data (nonce + token), so it is usually
+    binary; this is for diagnostics/validation, not text parsing.
+    """
+    try:
+        import base64
+        import lounge_crypto as lc
+        raw = base64.b64decode(credential + "=" * (-len(credential) % 4))
+    except Exception:  # noqa: BLE001 - anything malformed is just "unknown"
+        return None
+    if not raw or len(raw) % 8:
+        return None
+    bf = lc.Blowfish(LOUNGE_KEY)
+    return bf.decrypt_cbc(raw)
+
 # Static key returned by the original portal (see pcap). The client's derived
 # proof is not yet modelled; every login is nevertheless accepted locally.
 SESSION_KEY = "k+suO3y/h9YhWx9rYsfCNDKh3KXFceUkiSsuGzcf6nW9cfqWVCpPioqGqDOmntTS"
@@ -284,6 +308,10 @@ class PureHandler(BaseHTTPRequestHandler):
         credential = (form.get("pure:CredentialObject") or [""])[0]
         # MAC is deliberately not logged or stored (privacy); the old server did.
         log.info("X_Login credential length=%d", len(credential))
+        # With the recovered key we can now see the (binary) plaintext.
+        plain = decode_credential(credential)
+        if plain is not None:
+            log.debug("credential plaintext (%d bytes): %s", len(plain), plain.hex())
 
         if len(credential) == CRED_LEN_PHASE_1:
             self._xml(soap("Login", f"<pure:Response>{SESSION_KEY}</pure:Response>"))
