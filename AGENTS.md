@@ -15,11 +15,10 @@ application (`conwy.app.elf`) and a loosely-related META emulation harness.
 
 ### Hard constraints (do not violate)
 
-- **This is a network service replacement, not a firmware image.** The device's
-  binary is a signed META/uClibc executable that can only change via Pure's
-  signed upgrade path. Do **not** claim custom firmware is possible; the
-  original author's "can't disassemble it" was a mistaken CPU assumption, but
-  the *device code* still can't be replaced.
+- **The device's code cannot be changed.** It is a signed META/uClibc binary that
+  can only change via Pure's signed upgrade path. Do **not** claim custom
+  firmware is possible; the original author's "can't disassemble it" was a
+  mistaken CPU assumption, but the *device code* still can't be replaced.
 - **Answer only the radio's own endpoints.** Never fetch anything from Pure (or
   anywhere) on the radio's behalf. No outbound network calls from the server.
 - **Advertise nothing dangerous.** In particular, never emit a

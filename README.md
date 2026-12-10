@@ -130,9 +130,6 @@ headers, the response body, and the (decrypted) credential.
 
 ## Limitations
 
-- **It is a service replacement, not a firmware image.** The device's own code is
-  signed and can only change via Pure's signed upgrade path, so nothing on the
-  radio itself is modified. This server controls what the radio *talks to*.
 - It does not reproduce the radio's credential cryptography — it simply accepts
   the login by replying as the portal did (see the RE notes for the recovered
   details).
