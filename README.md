@@ -159,7 +159,21 @@ python3 pure_lounge_server.py --port 8080 --radio-url http://example:8000/x.mp3 
 | `--port` | `80` | Listen port |
 | `--radio-url` | `http://127.0.0.1:8000/live.mp3` | Stream the radio should play |
 | `--stream-name` | `Local Internet Radio` | Station title |
-| `--verbose`, `-v` | off | Debug logging |
+| `--debug`, `-d` (alias `-v`) | off | Detailed debug output: raw requests, headers, response bodies, credential plaintext |
+
+By default the log shows **one readable line per request** so you can follow
+what the radio is doing, e.g.:
+
+```
+22:05:45  login phase 2 (140-char credential) -> establishing session
+22:05:45  192.168.0.151 POST /radioportal/content.cds -> 200  [X_Login handshake]
+22:05:45  192.168.0.151 GET  /radioportal/content.cds -> 200  [GetSystemUpdateID (check whether the portal data changed)]
+22:05:45  192.168.0.151 GET  /radioportal/simple.cds  -> 200  [clock sync (GetTime)]
+22:05:45  192.168.0.151 GET  /r/27/84/8427.m3u         -> 200  [request playlist (m3u)]
+```
+
+Use `--debug` if something isn't working: it adds the full request line,
+headers, the response body, and the decrypted credential.
 
 ### What it changes vs the old server
 - **Self-contained:** every answer is generated locally. The old portal's advert,

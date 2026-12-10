@@ -248,5 +248,53 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(resp.status, 200)
 
 
+class LoggingTests(unittest.TestCase):
+    """The log should be readable by default and detailed under --debug."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lounge = pls.Lounge(radio_url="http://x/live.mp3")
+        cls.httpd = pls.build_server(cls.lounge, "127.0.0.1", 0)
+        cls.port = cls.httpd.server_address[1]
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def _get(self, action):
+        c = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("GET", f"/radioportal/content.cds?action={action}",
+                  headers={"Host": "radio.thelounge.com"})
+        c.getresponse().read()
+        c.close()
+
+    def test_info_logs_readable_request_line(self):
+        with self.assertLogs("pure-lounge", level="INFO") as cm:
+            self._get("GetSystemUpdateID")
+        joined = "\n".join(cm.output)
+        self.assertIn("GetSystemUpdateID", joined)
+        self.assertIn("-> 200", joined)
+        # Should be human-readable, mentioning what it is.
+        self.assertIn("check whether the portal data changed", joined)
+
+    def test_debug_adds_detail(self):
+        with self.assertLogs("pure-lounge", level="DEBUG") as cm:
+            self._get("X_GetInfo")
+        joined = "\n".join(cm.output)
+        self.assertIn("request from", joined)
+        self.assertIn("Host: radio.thelounge.com", joined)
+        self.assertIn("response 200", joined)
+
+    def test_describe_request(self):
+        self.assertIn("GetTime", pls.describe_request(
+            "GET", "/radioportal/simple.cds", {"action": ["GetTime"]}))
+        self.assertIn("X_Login", pls.describe_request(
+            "POST", "/radioportal/content.cds", {}))
+        self.assertIn("m3u", pls.describe_request(
+            "GET", "/r/27/84/8427.m3u", {}))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
