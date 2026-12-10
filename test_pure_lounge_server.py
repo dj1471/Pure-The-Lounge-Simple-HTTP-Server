@@ -60,7 +60,7 @@ class ServerTest(unittest.TestCase):
             "POST",
             "/radioportal/content.cds",
             body=f"action=X_Login&pure:CredentialObject={cred}"
-            "&pure:MAC=5CDAD4BA85CC&pure:PV=221Nd",
+            "&pure:MAC=001122334455&pure:PV=221Nd",
         )
 
     # --- handshake --------------------------------------------------------
@@ -300,7 +300,7 @@ class ServerTest(unittest.TestCase):
             s = _socket.create_connection(("127.0.0.1", self.port), timeout=5)
             body = (
                 f"action=X_Login&pure:CredentialObject={CRED_PHASE_2}"
-                "&pure:MAC=5CDAD4BA85CC&pure:PV=231Nd"
+                "&pure:MAC=001122334455&pure:PV=231Nd"
             ).encode()
             s.sendall(
                 b"POST /radioportal/content.cds HTTP/1.1\r\nHost: radio.thelounge.com\r\n"
