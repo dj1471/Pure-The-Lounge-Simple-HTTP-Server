@@ -122,6 +122,21 @@ class ServerTest(unittest.TestCase):
                      b"media.thelounge.com"):
             self.assertNotIn(dead, data)
 
+    def test_firmware_update_advertises_nothing(self):
+        # Online update goes through the portal only; we must never offer a
+        # build (no <SoftwareUpgrade>, no download Url) so the radio won't try
+        # to fetch firmware.
+        resp, data = self.request(
+            "GET", "/radioportal/content.cds?action=X_GetSoftwareUpgradeList&pure:SwBuild=64")
+        self.assertEqual(resp.status, 200)
+        self.assertIn(b"X_GetSoftwareUpgradeListResponse", data)
+        self.assertNotIn(b"SoftwareUpgrade>", data)   # no entry element
+        self.assertNotIn(b"Url", data)
+        # X_GetInfo must also carry an empty <pure:SoftwareUpgrades />.
+        _, info = self.request("GET", "/radioportal/content.cds?action=X_GetInfo")
+        self.assertIn(b"<pure:SoftwareUpgrades />", info)
+        self.assertNotIn(b"InternalBuild", info)
+
     def test_browse_points_at_local_stream(self):
         _, data = self.request(
             "GET", "/radioportal/content.cds?action=Browse&ObjectID=F388286")

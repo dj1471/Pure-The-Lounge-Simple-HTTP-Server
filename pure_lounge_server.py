@@ -443,8 +443,17 @@ class PureHandler(BaseHTTPRequestHandler):
                                    "</pure:FilterList>"))
             return
 
-        if action in ("X_GetSoftwareUpgradeList", "X_Status",
-                      "X_GetAppletPrefs"):
+        if action == "X_GetSoftwareUpgradeList":
+            # Firmware update check (xsoftwareupgrade.c). An empty upgrade list
+            # is the correct "no upgrade available" answer: the radio only
+            # downloads when a <SoftwareUpgrade> entry (InternalBuild /
+            # BuildNumber / Version / Url) is present, so we advertise none.
+            # There is no separate update host in the firmware — it all goes
+            # through this portal call and X_GetInfo's <SoftwareUpgrades/>.
+            self._xml(soap(action))
+            return
+
+        if action in ("X_Status", "X_GetAppletPrefs"):
             self._xml(soap(action))
             return
 

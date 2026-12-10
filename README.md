@@ -109,6 +109,20 @@ falls back to server-local for an unknown zone.
 `pure_lounge_server.py` answers all of step 2–4 locally and serves a local
 m3u/asx (step 5) — with none of the third-party endpoints from `ConfigData`.
 
+### Online firmware update — disabled by design
+The firmware has **no separate update server**: the check runs through the same
+portal (`X_GetSoftwareUpgradeList` with `pure:SwBuild=…`, plus an empty
+`<pure:SoftwareUpgrades />` field in `X_GetInfo`). `xsoftwareupgrade.c` only
+downloads when the reply contains a `<SoftwareUpgrade>` entry with
+`InternalBuild`/`BuildNumber`/`Version`/`Url` (the image would land in
+`/tmpramfs/dfuimage` and still require a **signed** `.dfu`).
+
+The replacement server therefore returns an **empty** upgrade list and
+`<pure:SoftwareUpgrades />`, i.e. "no update available". The radio never tries
+to download anything, so it can't pull firmware from a dead/unknown host, and
+can't be fed an unsigned image. This is the safe answer and does not trigger
+the retry loop.
+
 ## Requirements
 - Redirect, on your router, the Pure hostnames to this server's LAN IP.
   The original notes used LANCOM and `192.168.0.123`; this machine's LAN
