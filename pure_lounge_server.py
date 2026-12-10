@@ -13,8 +13,6 @@ Run it (see README.md for DNS/firewall setup and rationale):
         --radio-url http://HOST:PORT/stream   # a stream, or a .m3u/.pls playlist
 """
 
-from __future__ import annotations
-
 import argparse
 import base64
 import binascii
@@ -215,7 +213,7 @@ def _lounge_time(tz_name: str | None = None) -> str:
     if tz_name:
         try:
             tz = ZoneInfo(tz_name)
-        except (KeyError, ValueError):  # unknown/invalid zone -> server-local
+        except KeyError, ValueError:  # unknown/invalid zone -> server-local
             tz = None
     now = datetime.now(tz) if tz else datetime.now().astimezone()
     # strftime("%z") gives "+0200"; the portal used "+02:00", so insert a colon.
@@ -385,7 +383,7 @@ class PureHandler(BaseHTTPRequestHandler):
         """
         try:
             super().handle_one_request()
-        except (ConnectionResetError, BrokenPipeError, TimeoutError):
+        except ConnectionResetError, BrokenPipeError, TimeoutError:
             self.close_connection = True
 
     def _read_body(self) -> bytes | None:
@@ -446,7 +444,7 @@ class PureHandler(BaseHTTPRequestHandler):
                     len(body),
                     body[:400].decode("utf-8", "replace"),
                 )
-        except (ConnectionResetError, BrokenPipeError):
+        except ConnectionResetError, BrokenPipeError:
             # The radio hung up before we finished replying; nothing to do.
             self.close_connection = True
 
@@ -998,7 +996,10 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _stop)
 
     log.info(
-        "serving on http://%s:%d (radio plays: %s)", args.host, args.port, args.radio_url
+        "serving on http://%s:%d (radio plays: %s)",
+        args.host,
+        args.port,
+        args.radio_url,
     )
     log.info(
         "waiting for the radio; each request will be logged below "

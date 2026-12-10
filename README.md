@@ -141,7 +141,7 @@ the retry loop.
   add radio.flowworld.com 0 192.168.1.50
   add p.flowlive.com 0 192.168.1.50
   ```
-- Python 3.9+ (standard library only). Port 80 needs root.
+- Python 3.14+ (standard library only). Port 80 needs root.
 
 ## Usage
 
