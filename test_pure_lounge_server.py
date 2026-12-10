@@ -124,7 +124,23 @@ class ServerTest(unittest.TestCase):
         resp, data = self.request(
             "GET", "/radioportal/simple.cds?action=GetTime&Timezone=Europe%2FBerlin")
         self.assertEqual(resp.status, 200)
-        self.assertIn(b"CurrentTime", data)
+        # Real portal returns plain `time=DD/MM/YYYY HH:MM:SS+HH:MM` (text/html).
+        self.assertTrue(data.startswith(b"time="), data)
+        self.assertIn(b"+", data)
+        self.assertIn("text/html", resp.getheader("Content-Type", ""))
+
+    def test_getsystemupdateid_uses_plain_id(self):
+        _, data = self.request("GET",
+                               "/radioportal/content.cds?action=GetSystemUpdateID")
+        self.assertIn(b"<Id>", data)
+        self.assertNotIn(b"<pure:Id>", data)
+
+    def test_login_accepted_requires_cookie(self):
+        # Firmware accepts X_Login only when the reply contains both an
+        # X_LoginResponse and a Set-Cookie header (0x100b574c/0x100b600c).
+        resp, data = self.login(CRED_PHASE_2)
+        self.assertIn(b"X_LoginResponse", data)
+        self.assertIn("sdata=", resp.getheader("Set-Cookie", ""))
 
     def test_playlist_endpoints(self):
         for path, ctype in (("/r/27/84/8427.m3u", b"#EXTM3U"),
@@ -160,6 +176,21 @@ class ServerTest(unittest.TestCase):
 
     def test_default_bind_is_loopback(self):
         self.assertEqual(pls.DEFAULT_HOST, "127.0.0.1")
+
+    def test_client_abort_does_not_break_server(self):
+        # Radio-style: open a socket, send a login, close without reading.
+        import socket as _socket
+        for _ in range(5):
+            s = _socket.create_connection(("127.0.0.1", self.port), timeout=5)
+            body = (f"action=X_Login&pure:CredentialObject={CRED_PHASE_2}"
+                    "&pure:MAC=5CDAD4BA85CC&pure:PV=231Nd").encode()
+            s.sendall(b"POST /radioportal/content.cds HTTP/1.1\r\nHost: radio.thelounge.com\r\n"
+                      b"Content-Type: application/x-www-form-urlencoded\r\n"
+                      b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+            s.close()
+        # Server still answers a normal request afterwards.
+        resp, _ = self.request("GET", "/radioportal/content.cds?action=GetSystemUpdateID")
+        self.assertEqual(resp.status, 200)
 
 
 if __name__ == "__main__":

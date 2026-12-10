@@ -144,6 +144,14 @@ def _esc(text: str) -> str:
     )
 
 
+def _lounge_time() -> str:
+    """Timestamp format the portal used: 'DD/MM/YYYY HH:MM:SS+HH:MM'."""
+    t = time.localtime()
+    off = time.strftime("%z") or "+0000"
+    colon = f"{off[:3]}:{off[3:]}" if len(off) >= 5 else off
+    return time.strftime("%d/%m/%Y %H:%M:%S", t) + colon
+
+
 # ---------------------------------------------------------------------------
 # Service state (created once per process)
 # ---------------------------------------------------------------------------
@@ -198,6 +206,17 @@ class PureHandler(BaseHTTPRequestHandler):
         # Bound the time a slow/stuck client can hold a thread.
         self.connection.settimeout(30)
 
+    def handle_one_request(self):
+        """Tolerate the radio resetting the connection mid-exchange.
+
+        The Siesta Flow closes sockets abruptly (e.g. when it abandons a
+        retried login); those must not raise tracebacks in our logs.
+        """
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, BrokenPipeError, socket.timeout):
+            self.close_connection = True
+
     def _read_body(self) -> bytes | None:
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -213,17 +232,21 @@ class PureHandler(BaseHTTPRequestHandler):
 
     def _send(self, status: int, body: bytes, ctype: str = "text/plain; charset=utf-8",
               extra: dict[str, str] | None = None) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        # The radio is the only allowed consumer; keep caching minimal/private.
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        for key, value in (extra or {}).items():
-            self.send_header(key, value)
-        self.end_headers()
-        if self.command != "HEAD" and body:
-            self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            # The radio is the only allowed consumer; keep caching minimal/private.
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for key, value in (extra or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            if self.command != "HEAD" and body:
+                self.wfile.write(body)
+        except (ConnectionResetError, BrokenPipeError):
+            # The radio hung up before we finished replying; nothing to do.
+            self.close_connection = True
 
     def _status(self, status: int) -> None:
         self._send(status, b"")
@@ -336,7 +359,7 @@ class PureHandler(BaseHTTPRequestHandler):
         lounge = self.lounge
 
         if action == "GetSystemUpdateID":
-            self._xml(soap(action, "<pure:Id>1</pure:Id>"))
+            self._xml(soap(action, "<Id>1</Id>"))
             return
 
         if action == "X_GetNameList":
@@ -348,7 +371,7 @@ class PureHandler(BaseHTTPRequestHandler):
 
         if action == "X_GetInfo":
             # Time plus a ConfigData block with every obsolete endpoint removed.
-            now = time.strftime("%d/%m/%Y %H:%M:%S") + time.strftime("%z")
+            now = _lounge_time()
             config = (
                 '&lt;Entry Key="StatusUpdateInterval" Value="10" UpdateID="1" /&gt;'
             )
@@ -424,8 +447,10 @@ class PureHandler(BaseHTTPRequestHandler):
     def _handle_simple(self, qs: dict[str, list[str]]) -> None:
         action = (qs.get("action") or [""])[0]
         if action == "GetTime":
-            now = time.strftime("%d/%m/%Y %H:%M:%S") + time.strftime("%z")
-            self._xml(soap(action, f"<pure:CurrentTime>{_esc(now)}</pure:CurrentTime>"))
+            # Real portal returns plain text `time=DD/MM/YYYY HH:MM:SS±HH:MM`
+            # as text/html (not XML) — the radio parses this for clock sync.
+            body = f"time={_lounge_time()}".encode("utf-8")
+            self._send(200, body, "text/html; charset=utf-8")
             return
         self._xml(soap(action or "Unknown"))
 
@@ -460,6 +485,15 @@ class Server(ThreadingMixIn, HTTPServer):
         if ":" in addr[0]:
             self.address_family = socket.AF_INET6
         super().__init__(addr, handler, *args, **kwargs)
+
+    def handle_error(self, request, client_address):
+        """Don't spray tracebacks for ordinary client disconnects."""
+        import sys
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError, socket.timeout)):
+            log.debug("client %s disconnected", client_address)
+            return
+        super().handle_error(request, client_address)
 
 
 def build_server(lounge: Lounge, host: str, port: int) -> Server:

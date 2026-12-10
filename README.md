@@ -84,6 +84,20 @@ The pcap shows the real sequence (more complete than the earlier notes):
 5. DNS `p.flowlive.com`, `GET /r/27/84/8427.m3u`, then the stream URL inside
    the m3u is played.
 
+### Hourly wakeup / login acceptance (why the radio retries forever)
+Every hour the radio wakes, joins Wi-Fi and replays the login. The firmware only
+considers login **successful** when the reply to the phase-2 `X_Login` contains
+**both** an `X_LoginResponse` and a `Set-Cookie` header (checked at
+`0x100b574c`/`0x100b600c`). If the cookie header is missing it sets an error
+state (value `6`) and retries in a tight loop, hammering the network.
+
+The replacement server therefore always sends `Set-Cookie: sdata=…` on the
+phase-2 reply, returns `<Id>…</Id>` (not `<pure:Id>`) for `GetSystemUpdateID`,
+and returns the plain-text `time=DD/MM/YYYY HH:MM:SS±HH:MM` body (as
+`text/html`) for `GetTime` — matching the captured portal byte-for-byte where it
+matters. It also tolerates the radio closing sockets mid-reply, so ordinary
+client resets no longer produce tracebacks.
+
 `pure_lounge_server.py` answers all of step 2–4 locally and serves a local
 m3u/asx (step 5) — with none of the third-party endpoints from `ConfigData`.
 
